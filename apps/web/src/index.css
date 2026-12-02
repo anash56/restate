@@ -1,0 +1,14 @@
+#root {
+  min-height: 100vh;
+}
+
+body {
+  margin: 0;
+  color: #172033;
+  background: #f7f8fb;
+  font-family: system-ui, sans-serif;
+}
+
+h1 {
+  margin-bottom: 0.5rem;
+}
