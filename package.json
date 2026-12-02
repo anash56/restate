@@ -11,21 +11,31 @@
     "packages/contracts"
   ],
   "scripts": {
-    "dev": "npm run build --workspace @restate/contracts && concurrently --kill-others-on-fail --names web,server \"npm run dev --workspace @restate/web\" \"npm run dev --workspace @restate/server\"",
-    "build": "npm run build --workspace @restate/contracts && npm run build --workspace @restate/server && npm run build --workspace @restate/web",
+    "dev": "npm run db:generate && npm run build --workspace @restate/contracts && concurrently --kill-others-on-fail --names web,server \"npm run dev --workspace @restate/web\" \"npm run dev --workspace @restate/server\"",
+    "build": "npm run db:generate && npm run build --workspace @restate/contracts && npm run build --workspace @restate/server && npm run build --workspace @restate/web",
     "lint": "eslint apps/web apps/server packages/contracts",
-    "typecheck": "npm run build --workspace @restate/contracts && npm run typecheck --workspace @restate/server && npm run typecheck --workspace @restate/web",
+    "typecheck": "npm run db:generate && npm run build --workspace @restate/contracts && npm run typecheck --workspace @restate/server && npm run typecheck --workspace @restate/web",
+    "db:generate": "prisma generate --schema apps/server/prisma/schema.prisma",
+    "db:migrate": "prisma migrate dev --schema apps/server/prisma/schema.prisma",
+    "db:deploy": "prisma migrate deploy --schema apps/server/prisma/schema.prisma",
+    "test": "npm run db:generate && npm run build --workspace @restate/contracts && npm run db:deploy && jest --runInBand",
     "dev:infra": "docker compose up -d",
     "dev:infra:down": "docker compose down"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/jest": "^29.5.14",
     "@types/node": "^26.6.6",
     "concurrently": "^9.2.1",
+    "dotenv": "^16.6.1",
     "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "eslint-plugin-react-refresh": "^0.5.8",
+    "fake-indexeddb": "^6.2.8",
     "globals": "^17.15.0",
+    "jest": "^29.7.0",
+    "jest-environment-jsdom": "^29.7.0",
+    "ts-jest": "^29.4.15",
     "typescript": "^5.9.3",
     "typescript-eslint": "^8.74.0"
   }

@@ -1,8 +1,8 @@
 # ReState
 
-ReState is an offline-first workspace recovery and synchronization platform. This repository contains the initial monorepo foundation: a React/Vite frontend, an Express API health endpoint, shared TypeScript contracts, and local PostgreSQL/Redis infrastructure.
+ReState is an offline-first workspace recovery and synchronization platform. The repository currently implements Phase 1 foundations: a React/Vite frontend, an Express health endpoint, shared Zod contracts, Prisma persistence models, and Dexie-backed browser persistence.
 
-The existing [architecture proposal](./ARCHITECTURE.md) describes the target system. Application features are not implemented in this foundation task.
+The [architecture proposal](./ARCHITECTURE.md) remains the source of truth. Authenticated APIs, synchronization workflows, background workers, and realtime collaboration are not implemented in this phase.
 
 ## Prerequisites
 
@@ -30,6 +30,25 @@ docker compose ps
 
 PostgreSQL is available on `localhost:5433`; Redis is available on `localhost:6379`. Both services use persistent named volumes and Compose health checks.
 
+## Prisma and database migrations
+
+The Prisma schema is in `apps/server/prisma/schema.prisma`; its migration history is stored alongside it. The schema targets Prisma 6 and the standard schema-level `DATABASE_URL` configuration.
+
+After creating `.env` and starting PostgreSQL:
+
+```powershell
+npm run db:generate
+npm run db:migrate -- --name phase1_followup
+```
+
+`npm run db:migrate` creates/applies a development migration. For an existing migration history, use `npm run db:deploy` to apply migrations without creating one.
+
+## Contracts and local persistence
+
+Shared Zod schemas and deterministic request hashing are in `packages/contracts`. Initial limits are centralized there: workspace JSON and operation envelopes are capped at 1 MiB, JSON nesting at 64 levels, operations at 100 changes, JSON Pointers at 1,024 characters/64 segments, Yjs updates at 256 KiB, Yjs state vectors at 64 KiB, and exports at 10 MiB. The architecture specifies the 1 MiB workspace-state target; the remaining numeric caps are initial implementation choices.
+
+Dexie stores cached workspaces, ordered local operation intents, and binary Yjs updates in IndexedDB. `persistWorkspaceAndOperation` commits a workspace cache update and its outbox intent in one IndexedDB transaction. This phase does not include network synchronization or automatic rebase.
+
 Stop the infrastructure without deleting its data:
 
 ```powershell
@@ -55,12 +74,18 @@ npm run dev --workspace @restate/server
 
 | Command | Purpose |
 |---|---|
-| `npm run dev` | Build shared contracts, then run frontend and API concurrently. |
-| `npm run build` | Build contracts, API, and frontend in dependency order. |
+| `npm run dev` | Generate Prisma client, build shared contracts, then run frontend and API concurrently. |
+| `npm run build` | Generate Prisma client and build contracts, API, and frontend in dependency order. |
 | `npm run lint` | Run ESLint over the workspace source. |
 | `npm run typecheck` | Build contracts, then type-check API and frontend. |
+| `npm run db:generate` | Generate the Prisma client from the backend schema. |
+| `npm run db:migrate` | Create/apply a Prisma development migration. |
+| `npm run db:deploy` | Apply committed migrations to the configured PostgreSQL database. |
+| `npm test` | Generate the client, apply migrations, then run Jest unit and PostgreSQL integration tests. |
 | `npm run dev:infra` | Start PostgreSQL and Redis with Docker Compose. |
 | `npm run dev:infra:down` | Stop Compose services; named data volumes are preserved. |
+
+`npm test` requires PostgreSQL to be running and `DATABASE_URL` to point to a dedicated development/test database. Database integration tests use uniquely named fixtures and clean them up; they do not drop the database or existing tables.
 
 ## Health endpoint
 

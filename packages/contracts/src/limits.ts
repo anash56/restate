@@ -1,0 +1,15 @@
+export const LIMITS = {
+  workspaceJsonBytes: 1_048_576,
+  maxJsonDepth: 64,
+  maxOperationChanges: 100,
+  maxJsonPointerLength: 1_024,
+  maxJsonPointerSegments: 64,
+  maxYjsUpdateBytes: 262_144,
+  maxYjsStateVectorBytes: 65_536,
+  maxExportBytes: 10_485_760,
+  maxOutboxErrorLength: 2_048,
+  workspaceNameLength: 120,
+  yjsDocumentNameLength: 120,
+  oidcSubjectLength: 255,
+  hashLength: 64,
+} as const

@@ -1,0 +1,288 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum WorkspaceRole {
+  OWNER  @map("owner")
+  EDITOR @map("editor")
+  VIEWER @map("viewer")
+
+  @@map("workspace_role")
+}
+
+enum OperationStatus {
+  ACCEPTED @map("accepted")
+  CONFLICT @map("conflict")
+
+  @@map("operation_status")
+}
+
+enum ConflictResolutionStatus {
+  UNRESOLVED @map("unresolved")
+  RESOLVED   @map("resolved")
+
+  @@map("conflict_resolution_status")
+}
+
+enum OutboxJobStatus {
+  PENDING    @map("pending")
+  LEASED     @map("leased")
+  DISPATCHED @map("dispatched")
+  COMPLETED  @map("completed")
+  FAILED     @map("failed")
+
+  @@map("outbox_job_status")
+}
+
+enum WorkspaceExportStatus {
+  PENDING   @map("pending")
+  COMPLETED @map("completed")
+  FAILED    @map("failed")
+
+  @@map("workspace_export_status")
+}
+
+enum YjsUpdateStatus {
+  ACCEPTED @map("accepted")
+
+  @@map("yjs_update_status")
+}
+
+model User {
+  id                 String              @id @db.Text
+  createdAt          DateTime            @default(now()) @map("created_at") @db.Timestamptz(6)
+  ownedWorkspaces    Workspace[]         @relation("WorkspaceOwner")
+  memberships        WorkspaceMember[]
+  authoredRevisions  WorkspaceRevision[] @relation("RevisionActor")
+  operations         Operation[]         @relation("OperationActor")
+  requestedExports   WorkspaceExport[]   @relation("ExportRequester")
+  authoredYjsUpdates YjsUpdate[]         @relation("YjsUpdateActor")
+  yjsUpdateReceipts  YjsUpdateReceipt[]  @relation("YjsReceiptActor")
+
+  @@map("users")
+}
+
+model Workspace {
+  id        String   @id @default(uuid()) @db.Uuid
+  ownerId   String   @map("owner_id") @db.Text
+  name      String   @db.Text
+  version   BigInt   @default(1)
+  state     Json     @db.JsonB
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  owner      User                @relation("WorkspaceOwner", fields: [ownerId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  members    WorkspaceMember[]
+  revisions  WorkspaceRevision[]
+  operations Operation[]
+  exports    WorkspaceExport[]
+  documents  YjsDocument[]
+
+  @@index([ownerId], map: "workspaces_owner_id_idx")
+  @@map("workspaces")
+}
+
+model WorkspaceMember {
+  workspaceId String        @map("workspace_id") @db.Uuid
+  userId      String        @map("user_id") @db.Text
+  role        WorkspaceRole
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@id([workspaceId, userId], map: "workspace_members_pkey")
+  @@index([userId, workspaceId], map: "workspace_members_user_id_workspace_id_idx")
+  @@map("workspace_members")
+}
+
+model WorkspaceRevision {
+  id          String   @id @default(uuid()) @db.Uuid
+  workspaceId String   @map("workspace_id") @db.Uuid
+  version     BigInt
+  actorId     String   @map("actor_id") @db.Text
+  state       Json     @db.JsonB
+  checksum    String   @db.Char(64)
+  createdAt   DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  workspace Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  actor     User              @relation("RevisionActor", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  exports   WorkspaceExport[] @relation("ExportedRevision")
+
+  @@unique([workspaceId, version], map: "workspace_revisions_workspace_id_version_key")
+  @@index([workspaceId, createdAt(sort: Desc)], map: "workspace_revisions_workspace_id_created_at_idx")
+  @@map("workspace_revisions")
+}
+
+model Operation {
+  id            String          @id @default(uuid()) @db.Uuid
+  workspaceId   String          @map("workspace_id") @db.Uuid
+  actorId       String          @map("actor_id") @db.Text
+  scope         String          @db.Text
+  baseVersion   BigInt          @map("base_version")
+  requestHash   String          @map("request_hash") @db.Char(64)
+  status        OperationStatus
+  resultVersion BigInt?         @map("result_version")
+  responseData  Json            @map("response_data") @db.JsonB
+  createdAt     DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  workspace Workspace @relation(fields: [workspaceId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  actor     User      @relation("OperationActor", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  conflict  Conflict?
+
+  @@index([workspaceId, createdAt(sort: Desc)], map: "operations_workspace_id_created_at_idx")
+  @@index([workspaceId, status, createdAt], map: "operations_workspace_id_status_created_at_idx")
+  @@map("operations")
+}
+
+model Conflict {
+  id               String                   @id @default(uuid()) @db.Uuid
+  operationId      String                   @unique(map: "conflicts_operation_id_key") @map("operation_id") @db.Uuid
+  baseVersion      BigInt                   @map("base_version")
+  currentVersion   BigInt                   @map("current_version")
+  conflictingPaths Json                     @map("conflicting_paths") @db.JsonB
+  baseValues       Json                     @map("base_values") @db.JsonB
+  currentValues    Json                     @map("current_values") @db.JsonB
+  proposedValues   Json                     @map("proposed_values") @db.JsonB
+  resolutionStatus ConflictResolutionStatus @default(UNRESOLVED) @map("resolution_status")
+  createdAt        DateTime                 @default(now()) @map("created_at") @db.Timestamptz(6)
+  resolvedAt       DateTime?                @map("resolved_at") @db.Timestamptz(6)
+
+  operation Operation @relation(fields: [operationId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@map("conflicts")
+}
+
+model OutboxJob {
+  id                   String          @id @default(uuid()) @db.Uuid
+  jobType              String          @map("job_type") @db.Text
+  aggregateType        String          @map("aggregate_type") @db.Text
+  aggregateId          String          @map("aggregate_id") @db.Uuid
+  payload              Json            @db.JsonB
+  status               OutboxJobStatus @default(PENDING)
+  attemptCount         Int             @default(0) @map("attempt_count")
+  maxAttempts          Int             @default(5) @map("max_attempts")
+  dispatchGeneration   BigInt          @default(0) @map("dispatch_generation")
+  leaseToken           String?         @map("lease_token") @db.Uuid
+  leaseExpiresAt       DateTime?       @map("lease_expires_at") @db.Timestamptz(6)
+  workerLeaseToken     String?         @map("worker_lease_token") @db.Uuid
+  workerLeaseExpiresAt DateTime?       @map("worker_lease_expires_at") @db.Timestamptz(6)
+  availableAt          DateTime        @default(now()) @map("available_at") @db.Timestamptz(6)
+  createdAt            DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt            DateTime        @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  lastAttemptAt        DateTime?       @map("last_attempt_at") @db.Timestamptz(6)
+  dispatchedAt         DateTime?       @map("dispatched_at") @db.Timestamptz(6)
+  completedAt          DateTime?       @map("completed_at") @db.Timestamptz(6)
+  failedAt             DateTime?       @map("failed_at") @db.Timestamptz(6)
+  lastErrorCode        String?         @map("last_error_code") @db.VarChar(64)
+  lastError            String?         @map("last_error") @db.VarChar(2048)
+
+  workspaceExport WorkspaceExport?
+
+  @@index([status, availableAt, createdAt], map: "outbox_jobs_status_available_at_created_at_idx")
+  @@index([status, leaseExpiresAt], map: "outbox_jobs_status_lease_expires_at_idx")
+  @@index([status, workerLeaseExpiresAt], map: "outbox_jobs_status_worker_lease_expires_at_idx")
+  @@index([aggregateType, aggregateId, createdAt], map: "outbox_jobs_aggregate_created_at_idx")
+  @@map("outbox_jobs")
+}
+
+model WorkspaceExport {
+  id              String                @id @default(uuid()) @db.Uuid
+  workspaceId     String                @map("workspace_id") @db.Uuid
+  requestedBy     String                @map("requested_by") @db.Text
+  revisionVersion BigInt                @map("revision_version")
+  format          String                @db.Text
+  outboxJobId     String                @unique(map: "workspace_exports_outbox_job_id_key") @map("outbox_job_id") @db.Uuid
+  status          WorkspaceExportStatus @default(PENDING)
+  artifactKey     String?               @map("artifact_key") @db.Text
+  expiresAt       DateTime?             @map("expires_at") @db.Timestamptz(6)
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt       DateTime              @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+  completedAt     DateTime?             @map("completed_at") @db.Timestamptz(6)
+  lastErrorCode   String?               @map("last_error_code") @db.VarChar(64)
+
+  workspace Workspace         @relation(fields: [workspaceId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  revision  WorkspaceRevision @relation("ExportedRevision", fields: [workspaceId, revisionVersion], references: [workspaceId, version], onDelete: Restrict, onUpdate: Cascade)
+  requester User              @relation("ExportRequester", fields: [requestedBy], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  outboxJob OutboxJob         @relation(fields: [outboxJobId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@index([requestedBy, createdAt(sort: Desc)], map: "workspace_exports_requested_by_created_at_idx")
+  @@map("workspace_exports")
+}
+
+model YjsDocument {
+  id                     String    @id @default(uuid()) @db.Uuid
+  workspaceId            String    @map("workspace_id") @db.Uuid
+  name                   String    @db.Text
+  latestSequence         BigInt    @default(0) @map("latest_sequence")
+  latestSnapshotSequence BigInt    @default(0) @map("latest_snapshot_sequence")
+  snapshotGeneration     BigInt    @default(0) @map("snapshot_generation")
+  snapshotLeaseToken     String?   @map("snapshot_lease_token") @db.Uuid
+  snapshotLeaseExpiresAt DateTime? @map("snapshot_lease_expires_at") @db.Timestamptz(6)
+  createdAt              DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt              DateTime  @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  workspace Workspace          @relation(fields: [workspaceId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  updates   YjsUpdate[]
+  receipts  YjsUpdateReceipt[]
+  snapshots YjsSnapshot[]
+
+  @@index([workspaceId], map: "yjs_documents_workspace_id_idx")
+  @@map("yjs_documents")
+}
+
+model YjsUpdate {
+  id             String   @id @default(uuid()) @db.Uuid
+  documentId     String   @map("document_id") @db.Uuid
+  sequence       BigInt
+  actorId        String   @map("actor_id") @db.Text
+  clientUpdateId String   @map("client_update_id") @db.Uuid
+  updateHash     String   @map("update_hash") @db.Char(64)
+  updateBytes    Bytes    @map("update_bytes") @db.ByteA
+  createdAt      DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  document YjsDocument @relation(fields: [documentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  actor    User        @relation("YjsUpdateActor", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([documentId, sequence], map: "yjs_updates_document_id_sequence_key")
+  @@map("yjs_updates")
+}
+
+model YjsUpdateReceipt {
+  id             String          @id @default(uuid()) @db.Uuid
+  documentId     String          @map("document_id") @db.Uuid
+  clientUpdateId String          @map("client_update_id") @db.Uuid
+  actorId        String          @map("actor_id") @db.Text
+  requestHash    String          @map("request_hash") @db.Char(64)
+  updateHash     String          @map("update_hash") @db.Char(64)
+  resultSequence BigInt          @map("result_sequence")
+  status         YjsUpdateStatus @default(ACCEPTED)
+  createdAt      DateTime        @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  document YjsDocument @relation(fields: [documentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+  actor    User        @relation("YjsReceiptActor", fields: [actorId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([documentId, clientUpdateId], map: "yjs_update_receipts_doc_client_update_key")
+  @@index([documentId, createdAt], map: "yjs_update_receipts_document_id_created_at_idx")
+  @@map("yjs_update_receipts")
+}
+
+model YjsSnapshot {
+  id              String   @id @default(uuid()) @db.Uuid
+  documentId      String   @map("document_id") @db.Uuid
+  throughSequence BigInt   @map("through_sequence")
+  snapshotBytes   Bytes    @map("snapshot_bytes") @db.ByteA
+  stateVector     Bytes    @map("state_vector") @db.ByteA
+  snapshotHash    String   @map("snapshot_hash") @db.Char(64)
+  createdAt       DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  document YjsDocument @relation(fields: [documentId], references: [id], onDelete: Restrict, onUpdate: Cascade)
+
+  @@unique([documentId, throughSequence], map: "yjs_snapshots_document_id_through_sequence_key")
+  @@map("yjs_snapshots")
+}
