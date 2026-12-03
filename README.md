@@ -1,8 +1,8 @@
 # ReState
 
-ReState is an offline-first workspace recovery and synchronization platform. The repository currently implements Phase 1 foundations: a React/Vite frontend, an Express health endpoint, shared Zod contracts, Prisma persistence models, and Dexie-backed browser persistence.
+ReState is an offline-first workspace recovery and synchronization platform. The repository implements the Phase 1 persistence foundations and Phase 2 authenticated workspace APIs with transactional JSON operation processing.
 
-The [architecture proposal](./ARCHITECTURE.md) remains the source of truth. Authenticated APIs, synchronization workflows, background workers, and realtime collaboration are not implemented in this phase.
+The [architecture proposal](./ARCHITECTURE.md) remains the source of truth. Offline synchronization orchestration, background workers, and realtime collaboration are later phases.
 
 ## Prerequisites
 
@@ -20,6 +20,8 @@ Copy-Item .env.example .env
 ```
 
 `.env.example` contains local-only development defaults. `.env` is ignored by Git. Do not reuse these values outside local development.
+
+Before starting the API, configure `OIDC_ISSUER`, `OIDC_AUDIENCE`, and `OIDC_JWKS_URL` with the exact values from the chosen OIDC provider. The API requires HTTPS for issuer/JWKS URLs except loopback URLs used by tests. No development token verifier or password-authentication fallback is provided.
 
 ## Start PostgreSQL and Redis
 
@@ -62,6 +64,7 @@ npm run dev
 ```
 
 The frontend is served by Vite at <http://localhost:5173>. The API listens on `0.0.0.0` and defaults to port `3000`.
+Protected `/v1` routes require a JWT signed with RS256 by a key in the configured JWKS. The API verifies issuer, audience, expiry, and subject, and requires a well-formed issue-time claim before using the subject as the user ID.
 
 The frontend and API can also be started independently:
 
@@ -81,6 +84,7 @@ npm run dev --workspace @restate/server
 | `npm run db:generate` | Generate the Prisma client from the backend schema. |
 | `npm run db:migrate` | Create/apply a Prisma development migration. |
 | `npm run db:deploy` | Apply committed migrations to the configured PostgreSQL database. |
+| `npm run start --workspace @restate/server` | Start the compiled API with deployment-provided environment variables. |
 | `npm test` | Generate the client, apply migrations, then run Jest unit and PostgreSQL integration tests. |
 | `npm run dev:infra` | Start PostgreSQL and Redis with Docker Compose. |
 | `npm run dev:infra:down` | Stop Compose services; named data volumes are preserved. |
@@ -106,3 +110,18 @@ PowerShell verification:
 ```powershell
 Invoke-RestMethod http://localhost:3000/health
 ```
+
+## Phase 2 API
+
+Authenticated API routes include:
+
+- `GET /v1/auth/me`
+- `POST /v1/workspaces`
+- `GET /v1/workspaces`
+- `GET /v1/workspaces/:workspaceId/state`
+- `POST /v1/workspaces/:workspaceId/operations`
+- `GET /v1/workspaces/:workspaceId/operations`
+- `GET /v1/workspaces/:workspaceId/operations/:operationId`
+- `DELETE /v1/workspaces/:workspaceId/members/:userId`
+
+Operation receipts and conflict outcomes are durable in PostgreSQL. Reusing an operation ID with a different workspace, actor, or canonical body returns `IDEMPOTENCY_KEY_REUSE`. The API does not claim exactly-once network delivery.

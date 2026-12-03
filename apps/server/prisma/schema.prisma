@@ -136,6 +136,7 @@ model Operation {
   conflict  Conflict?
 
   @@index([workspaceId, createdAt(sort: Desc)], map: "operations_workspace_id_created_at_idx")
+  @@index([workspaceId, createdAt(sort: Desc), id(sort: Desc)], map: "operations_workspace_created_id_desc_idx")
   @@index([workspaceId, status, createdAt], map: "operations_workspace_id_status_created_at_idx")
   @@map("operations")
 }

@@ -569,6 +569,7 @@ The result state is the immutable revision at `resultVersion`; clients needing t
 ```
 
 Conflict response data is retained as the immutable outcome for that operation ID, not recomputed on retry.
+For each conflicting path, a value map contains an entry only when that path exists in the corresponding state; an explicit JSON `null` remains a `null` value, while an omitted entry means the path is missing.
 
 ## 8. Transactional outbox, BullMQ, and Redis
 
