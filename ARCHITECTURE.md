@@ -1,7 +1,7 @@
 # ReState — Distributed Workspace Recovery & Synchronization Platform
 
 **Hackathon track:** SNH-WD-01 — StateSync Web  
-**Status:** Proposed target architecture; no application implementation is represented as complete.  
+**Status:** Target architecture. Phases 1-3 are implemented in the repository; later-phase components remain proposed unless explicitly identified as implemented.
 **Architecture style:** Modular monolith, with API, outbox dispatcher/reconciler, and BullMQ worker processes deployed as separate processes from the same logically organized backend.
 
 ## 1. Executive summary

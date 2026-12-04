@@ -2,9 +2,23 @@
  * @jest-environment node
  */
 import { randomUUID } from 'node:crypto'
+import type { Server } from 'node:http'
 import { Prisma } from '@prisma/client'
 import request from 'supertest'
-import type { OidcIdentity } from '@restate/contracts'
+import type { JsonObject, OidcIdentity } from '@restate/contracts'
+import {
+  cacheWorkspace,
+  captureWorkspaceEdit,
+  getCachedWorkspace,
+  listWorkspaceOperations,
+  ReStateDatabase,
+} from '../../web/src/persistence/database.js'
+import {
+  createWorkspaceApiClient,
+  WorkspaceApiError,
+  type WorkspaceApiClient,
+} from '../../web/src/api/client.js'
+import { WorkspaceSyncCoordinator } from '../../web/src/sync/coordinator.js'
 import { createApp } from './app.js'
 import type { TokenVerifier } from './auth/oidc.js'
 import { prisma } from './db/prisma.js'
@@ -17,6 +31,9 @@ const workspaceIds: string[] = []
 const userIds = new Set<string>()
 const testTokens = new Map<string, { identity?: OidcIdentity; error?: string }>()
 let app: ReturnType<typeof createApp>
+let apiOrigin: string
+let apiServer: Server
+const localDatabases: ReStateDatabase[] = []
 const testVerifier: TokenVerifier = {
   async verify(token) {
     const entry = testTokens.get(token)
@@ -64,7 +81,7 @@ function auth(token: string) {
 
 async function createWorkspace(
   token: string,
-  initialState: Record<string, unknown> = { draft: { title: 'Initial' } },
+  initialState: JsonObject = { draft: { title: 'Initial' } },
 ) {
   const response = await request(app)
     .post('/v1/workspaces')
@@ -74,9 +91,34 @@ async function createWorkspace(
   workspaceIds.push(response.body.id as string)
   return response.body as {
     id: string
+    name: string
     version: number
-    state: Record<string, unknown>
+    state: JsonObject
+    updatedAt: string
   }
+}
+
+async function createLocalSyncContext(
+  token: string,
+  workspace: Awaited<ReturnType<typeof createWorkspace>>,
+  fetchImplementation: typeof fetch = globalThis.fetch,
+) {
+  const database = new ReStateDatabase(`phase3-${randomUUID()}`)
+  localDatabases.push(database)
+  await cacheWorkspace(database, {
+    id: workspace.id,
+    name: workspace.name,
+    state: workspace.state,
+    serverVersion: workspace.version,
+    updatedAt: Date.parse(workspace.updatedAt),
+  })
+  const api = createWorkspaceApiClient({
+    baseUrl: apiOrigin,
+    getAccessToken: async () => token,
+    fetchImplementation,
+    timeoutMs: 5_000,
+  })
+  return { database, api }
 }
 
 async function createMember(
@@ -133,6 +175,16 @@ beforeAll(async () => {
     prisma,
     verifier: testVerifier,
   })
+  apiServer = app.listen(0, '127.0.0.1')
+  await new Promise<void>((resolve, reject) => {
+    apiServer.once('error', reject)
+    apiServer.once('listening', resolve)
+  })
+  const address = apiServer.address()
+  if (!address || typeof address === 'string') {
+    throw new Error('Phase 3 API test server did not bind to a TCP port')
+  }
+  apiOrigin = `http://127.0.0.1:${address.port}`
   await prisma.$connect()
 })
 
@@ -163,9 +215,20 @@ afterEach(async () => {
   operationIds.length = 0
   userIds.clear()
   testTokens.clear()
+  const databases = localDatabases.splice(0)
+  for (const localDatabase of databases) {
+    localDatabase.close()
+  }
+  for (const localDatabase of databases) {
+    await localDatabase.delete()
+  }
 })
 
 afterAll(async () => {
+  apiServer.closeAllConnections()
+  await new Promise<void>((resolve, reject) => {
+    apiServer.close((error) => (error ? reject(error) : resolve()))
+  })
   await prisma.$disconnect()
 })
 
@@ -647,5 +710,383 @@ describe('Phase 2 authenticated API and PostgreSQL transactions', () => {
     const stored = await prisma.workspace.findUniqueOrThrow({ where: { id: workspace.id } })
     expect(stored.version).toBe(1n)
     expect(await prisma.workspaceRevision.count({ where: { workspaceId: workspace.id } })).toBe(1)
+  })
+
+  test('offline edits survive reload and reach PostgreSQL in outbox sequence order', async () => {
+    const ownerId = `offline-owner-${randomUUID()}`
+    const token = createToken(ownerId)
+    const workspace = await createWorkspace(token)
+    const { database, api } = await createLocalSyncContext(token, workspace)
+    await captureWorkspaceEdit(database, workspace.id, [
+      { op: 'set', path: '/draft/title', value: 'Offline title' },
+    ])
+    await captureWorkspaceEdit(database, workspace.id, [
+      { op: 'set', path: '/draft/summary', value: 'Offline summary' },
+    ])
+    const name = database.name
+    database.close()
+    const reloaded = new ReStateDatabase(name)
+    localDatabases.push(reloaded)
+
+    expect(await getCachedWorkspace(reloaded, workspace.id)).toMatchObject({
+      state: { draft: { title: 'Offline title', summary: 'Offline summary' } },
+      serverVersion: 1,
+      nextOperationSequence: 2,
+    })
+    expect((await listWorkspaceOperations(reloaded, workspace.id)).map((item) => item.sequence)).toEqual([
+      1,
+      2,
+    ])
+
+    const coordinator = new WorkspaceSyncCoordinator(reloaded, api)
+    const result = await coordinator.syncWorkspace(workspace.id)
+    expect(result).toMatchObject({ status: 'complete', submitted: 2 })
+    const receipts = await prisma.operation.findMany({
+      where: { workspaceId: workspace.id },
+      orderBy: { resultVersion: 'asc' },
+    })
+    expect(receipts.map((receipt) => Number(receipt.resultVersion))).toEqual([2, 3])
+    expect(await prisma.workspace.findUniqueOrThrow({ where: { id: workspace.id } })).toMatchObject({
+      version: 3n,
+      state: { draft: { title: 'Offline title', summary: 'Offline summary' } },
+    })
+    expect(
+      (await listWorkspaceOperations(reloaded, workspace.id)).map(
+        (operation) => operation.deliveryStatus,
+      ),
+    ).toEqual(['acknowledged', 'acknowledged'])
+  })
+
+  test('rebases a disjoint remote edit and pauses on overlap without losing either candidate', async () => {
+    const ownerId = `offline-rebase-owner-${randomUUID()}`
+    const token = createToken(ownerId)
+    const workspace = await createWorkspace(token, {
+      draft: { title: 'Initial' },
+      tabs: [{ scrollY: 0 }],
+    })
+    const { database, api } = await createLocalSyncContext(token, workspace)
+    await captureWorkspaceEdit(database, workspace.id, [
+      { op: 'set', path: '/draft/title', value: 'Local title' },
+    ])
+    const remoteDisjoint = await submitOperation(token, workspace.id, randomUUID(), 1, [
+      { op: 'set', path: '/tabs/0/scrollY', value: 73 },
+    ])
+    expect(remoteDisjoint.status).toBe(200)
+    const coordinator = new WorkspaceSyncCoordinator(database, api)
+    const synced = await coordinator.syncWorkspace(workspace.id)
+    expect(synced).toMatchObject({ status: 'complete', submitted: 1 })
+    expect(await prisma.workspace.findUniqueOrThrow({ where: { id: workspace.id } })).toMatchObject({
+      version: 3n,
+      state: { draft: { title: 'Local title' }, tabs: [{ scrollY: 73 }] },
+    })
+
+    const overlappingWorkspace = await createWorkspace(token, {
+      draft: { title: 'Starting title' },
+    })
+    const overlappingLocal = await createLocalSyncContext(token, overlappingWorkspace)
+    await captureWorkspaceEdit(overlappingLocal.database, overlappingWorkspace.id, [
+      { op: 'set', path: '/draft/title', value: 'Local candidate' },
+    ])
+    const remoteOverlap = await submitOperation(token, overlappingWorkspace.id, randomUUID(), 1, [
+      { op: 'set', path: '/draft/title', value: 'Server candidate' },
+    ])
+    expect(remoteOverlap.status).toBe(200)
+
+    const paused = await new WorkspaceSyncCoordinator(
+      overlappingLocal.database,
+      overlappingLocal.api,
+    ).syncWorkspace(overlappingWorkspace.id)
+    expect(paused.status).toBe('paused')
+    const localState = await getCachedWorkspace(overlappingLocal.database, overlappingWorkspace.id)
+    expect(localState?.state).toEqual({ draft: { title: 'Local candidate' } })
+    const conflict = await overlappingLocal.database.syncConflicts.get(
+      (paused as { operationId: string }).operationId,
+    )
+    expect(conflict).toMatchObject({
+      serverState: { draft: { title: 'Server candidate' } },
+      localState: { draft: { title: 'Local candidate' } },
+      conflictingPaths: ['/draft/title'],
+    })
+    expect(
+      (await listWorkspaceOperations(overlappingLocal.database, overlappingWorkspace.id)).map(
+        (operation) => operation.deliveryStatus,
+      ),
+    ).toEqual(['conflict'])
+  })
+
+  test('resolves an explicit local conflict as a new operation and preserves later queued work', async () => {
+    const ownerId = `resolution-owner-${randomUUID()}`
+    const token = createToken(ownerId)
+    const workspace = await createWorkspace(token, { draft: { title: 'Initial' } })
+    const { database, api } = await createLocalSyncContext(token, workspace)
+    const conflicted = await captureWorkspaceEdit(database, workspace.id, [
+      { op: 'set', path: '/draft/title', value: 'Local title' },
+    ])
+    await captureWorkspaceEdit(database, workspace.id, [
+      { op: 'set', path: '/draft/summary', value: 'Preserved later edit' },
+    ])
+    await submitOperation(token, workspace.id, randomUUID(), 1, [
+      { op: 'set', path: '/draft/title', value: 'Remote title' },
+    ])
+    const coordinator = new WorkspaceSyncCoordinator(database, api)
+    const paused = await coordinator.syncWorkspace(workspace.id)
+    expect(paused).toMatchObject({ status: 'paused', operationId: conflicted.operation.operationId })
+
+    const resolutionId = randomUUID()
+    const resolved = await coordinator.resolveConflict(
+      conflicted.operation.operationId,
+      [{ op: 'set', path: '/draft/title', value: 'Chosen resolution' }],
+      resolutionId,
+    )
+    expect(resolved).toMatchObject({ status: 'complete' })
+    const finalWorkspace = await prisma.workspace.findUniqueOrThrow({
+      where: { id: workspace.id },
+    })
+    expect(finalWorkspace.state).toEqual({
+      draft: { title: 'Chosen resolution', summary: 'Preserved later edit' },
+    })
+    expect(await prisma.operation.findUnique({ where: { id: resolutionId } })).toMatchObject({
+      baseVersion: 2n,
+      resultVersion: 3n,
+      status: 'ACCEPTED',
+    })
+    expect(
+      await database.syncConflicts.get(conflicted.operation.operationId),
+    ).toMatchObject({ resolvedByOperationId: resolutionId, resolvedAt: expect.any(Number) })
+  })
+
+  test('retries a lost committed response with the identical body and does not duplicate its effect', async () => {
+    const ownerId = `uncertain-owner-${randomUUID()}`
+    const token = createToken(ownerId)
+    const workspace = await createWorkspace(token)
+    const requestBodies: string[] = []
+    let loseFirstResponse = true
+    const fetchAfterCommit: typeof fetch = async (input, init) => {
+      const body = typeof init?.body === 'string' ? init.body : ''
+      if (new URL(String(input)).pathname.endsWith('/operations') && body) {
+        requestBodies.push(body)
+      }
+      const response = await globalThis.fetch(input, init)
+      if (
+        loseFirstResponse &&
+        new URL(String(input)).pathname.endsWith('/operations') &&
+        body
+      ) {
+        loseFirstResponse = false
+        await response.arrayBuffer()
+        throw new Error('simulated lost response after server commit')
+      }
+      return response
+    }
+    const { database, api } = await createLocalSyncContext(token, workspace, fetchAfterCommit)
+    const local = await captureWorkspaceEdit(database, workspace.id, [
+      { op: 'set', path: '/draft/title', value: 'Committed once' },
+    ])
+    let now = Date.now()
+    const coordinator = new WorkspaceSyncCoordinator(database, api, {
+      now: () => now,
+      random: () => 0,
+      retryBaseMs: 1_000,
+      ownerId: () => 'lost-response-worker',
+    })
+
+    const uncertain = await coordinator.syncWorkspace(workspace.id)
+    expect(uncertain).toMatchObject({
+      status: 'retry-scheduled',
+      operationId: local.operation.operationId,
+    })
+    expect(
+      await database.operationOutbox.get(local.operation.operationId),
+    ).toMatchObject({ deliveryStatus: 'uncertain', attemptCount: 1 })
+    await expect(
+      captureWorkspaceEdit(
+        database,
+        workspace.id,
+        [{ op: 'set', path: '/draft/title', value: 'Mutated uncertain request' }],
+        local.operation.operationId,
+      ),
+    ).rejects.toThrow('already used by a different local intent')
+
+    now += 1_000
+    const retried = await coordinator.syncWorkspace(workspace.id)
+    expect(retried).toMatchObject({ status: 'complete' })
+    expect(requestBodies).toHaveLength(2)
+    expect(requestBodies[1]).toBe(requestBodies[0])
+    expect(await prisma.operation.count({ where: { id: local.operation.operationId } })).toBe(1)
+    expect(await prisma.workspaceRevision.count({ where: { workspaceId: workspace.id } })).toBe(2)
+    expect(await database.operationOutbox.get(local.operation.operationId)).toMatchObject({
+      deliveryStatus: 'acknowledged',
+      attemptCount: 2,
+    })
+  })
+
+  test('stores accepted outcome before canonical fetch and completes reconciliation without resubmitting', async () => {
+    const ownerId = `accepted-fetch-owner-${randomUUID()}`
+    const token = createToken(ownerId)
+    const workspace = await createWorkspace(token)
+    let failCanonicalRead = true
+    let operationPosts = 0
+    const fetchImplementation: typeof fetch = async (input, init) => {
+      const pathname = new URL(String(input)).pathname
+      if (pathname.endsWith('/operations') && init?.method === 'POST') {
+        operationPosts += 1
+      }
+      if (failCanonicalRead && operationPosts > 0 && pathname.endsWith('/state')) {
+        failCanonicalRead = false
+        return new Response(
+          JSON.stringify({
+            code: 'UPSTREAM_UNAVAILABLE',
+            message: 'Temporary read failure',
+            requestId: randomUUID(),
+          }),
+          { status: 503, headers: { 'Content-Type': 'application/json' } },
+        )
+      }
+      return globalThis.fetch(input, init)
+    }
+    const { database, api } = await createLocalSyncContext(token, workspace, fetchImplementation)
+    const local = await captureWorkspaceEdit(database, workspace.id, [
+      { op: 'set', path: '/draft/title', value: 'Accepted remotely' },
+    ])
+    let now = Date.now()
+    const coordinator = new WorkspaceSyncCoordinator(database, api, {
+      now: () => now,
+      random: () => 0,
+      retryBaseMs: 1_000,
+    })
+
+    const pending = await coordinator.syncWorkspace(workspace.id)
+    expect(pending.status).toBe('retry-scheduled')
+    expect(await database.operationOutbox.get(local.operation.operationId)).toMatchObject({
+      deliveryStatus: 'accepted',
+      acceptedResultVersion: 2,
+    })
+    now += 1_000
+    expect(await coordinator.syncWorkspace(workspace.id)).toMatchObject({ status: 'complete' })
+    expect(operationPosts).toBe(1)
+    expect(await database.operationOutbox.get(local.operation.operationId)).toMatchObject({
+      deliveryStatus: 'acknowledged',
+    })
+  })
+
+  test('multiple sync triggers and coordinator instances share a workspace lease', async () => {
+    const ownerId = `single-flight-owner-${randomUUID()}`
+    const token = createToken(ownerId)
+    const workspace = await createWorkspace(token)
+    let releaseResponse!: () => void
+    let postStarted!: () => void
+    const gate = new Promise<void>((resolve) => {
+      releaseResponse = resolve
+    })
+    const started = new Promise<void>((resolve) => {
+      postStarted = resolve
+    })
+    let activePosts = 0
+    let maxActivePosts = 0
+    let postCount = 0
+    const blockedFetch: typeof fetch = async (input, init) => {
+      const response = await globalThis.fetch(input, init)
+      if (new URL(String(input)).pathname.endsWith('/operations') && init?.method === 'POST') {
+        activePosts += 1
+        postCount += 1
+        maxActivePosts = Math.max(maxActivePosts, activePosts)
+        postStarted()
+        await gate
+        activePosts -= 1
+      }
+      return response
+    }
+    const { database, api } = await createLocalSyncContext(token, workspace, blockedFetch)
+    await captureWorkspaceEdit(database, workspace.id, [
+      { op: 'set', path: '/draft/title', value: 'One in flight' },
+    ])
+    const first = new WorkspaceSyncCoordinator(database, api, {
+      ownerId: () => 'workspace-worker-one',
+    })
+    const second = new WorkspaceSyncCoordinator(database, api, {
+      ownerId: () => 'workspace-worker-two',
+    })
+    const firstRun = first.syncWorkspace(workspace.id)
+    const duplicateTrigger = first.syncWorkspace(workspace.id)
+    expect(duplicateTrigger).toBe(firstRun)
+    await started
+    const secondRun = await second.syncWorkspace(workspace.id)
+    expect(secondRun).toEqual({ status: 'locked', submitted: 0 })
+    releaseResponse()
+    expect(await Promise.all([firstRun, duplicateTrigger])).toEqual([
+      { status: 'complete', submitted: 1 },
+      { status: 'complete', submitted: 1 },
+    ])
+    expect(postCount).toBe(1)
+    expect(maxActivePosts).toBe(1)
+  })
+
+  test('acknowledged operations are not resubmitted after reloading IndexedDB', async () => {
+    const ownerId = `ack-reload-owner-${randomUUID()}`
+    const token = createToken(ownerId)
+    const workspace = await createWorkspace(token)
+    let postCount = 0
+    const countedFetch: typeof fetch = async (input, init) => {
+      if (new URL(String(input)).pathname.endsWith('/operations') && init?.method === 'POST') {
+        postCount += 1
+      }
+      return globalThis.fetch(input, init)
+    }
+    const { database, api } = await createLocalSyncContext(token, workspace, countedFetch)
+    const local = await captureWorkspaceEdit(database, workspace.id, [
+      { op: 'set', path: '/draft/title', value: 'Acknowledged' },
+    ])
+    const first = new WorkspaceSyncCoordinator(database, api)
+    expect(await first.syncWorkspace(workspace.id)).toMatchObject({ status: 'complete' })
+    expect(postCount).toBe(1)
+    const name = database.name
+    database.close()
+    const reloaded = new ReStateDatabase(name)
+    localDatabases.push(reloaded)
+    const second = new WorkspaceSyncCoordinator(reloaded, api)
+    expect(await second.syncWorkspace(workspace.id)).toMatchObject({ status: 'complete' })
+    expect(postCount).toBe(1)
+    expect(await reloaded.operationOutbox.get(local.operation.operationId)).toMatchObject({
+      deliveryStatus: 'acknowledged',
+    })
+  })
+
+  test('permanent operation API errors are retained and not retried automatically', async () => {
+    const ownerId = `permanent-error-owner-${randomUUID()}`
+    const token = createToken(ownerId)
+    const workspace = await createWorkspace(token)
+    const { database } = await createLocalSyncContext(token, workspace)
+    const local = await captureWorkspaceEdit(database, workspace.id, [
+      { op: 'set', path: '/draft/title', value: 'Rejected' },
+    ])
+    let postAttempts = 0
+    const api: WorkspaceApiClient = {
+      async getWorkspaceState(workspaceId) {
+        return {
+          workspaceId,
+          version: 1,
+          state: workspace.state,
+          updatedAt: Date.now(),
+        }
+      },
+      async submitOperation() {
+        postAttempts += 1
+        throw new WorkspaceApiError(400, 'INVALID_OPERATION', 'Rejected permanently.', false)
+      },
+    }
+    const coordinator = new WorkspaceSyncCoordinator(database, api)
+    expect(await coordinator.syncWorkspace(workspace.id)).toMatchObject({
+      status: 'failed',
+      code: 'INVALID_OPERATION',
+    })
+    expect(await coordinator.syncWorkspace(workspace.id)).toMatchObject({
+      status: 'failed',
+      code: 'INVALID_OPERATION',
+    })
+    expect(postAttempts).toBe(1)
+    expect(await database.operationOutbox.get(local.operation.operationId)).toMatchObject({
+      deliveryStatus: 'failed',
+      lastErrorCode: 'INVALID_OPERATION',
+    })
   })
 })

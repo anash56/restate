@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   cacheWorkspace,
+  captureWorkspaceEdit,
   getCachedWorkspace,
   listWorkspaceOperations,
   listYjsUpdates,
@@ -141,6 +142,50 @@ describe('Dexie persistence repositories', () => {
       nextOperationSequence: 0,
     })
     await expect(listWorkspaceOperations(database, entry.id)).resolves.toEqual([])
+  })
+
+  test('does not report a local edit as durable when its outbox write fails', async () => {
+    const entry = workspace()
+    await cacheWorkspace(database, entry)
+    const quotaFailure = () => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError')
+    }
+    database.operationOutbox.hook('creating').subscribe(quotaFailure)
+
+    try {
+      await expect(
+        captureWorkspaceEdit(database, entry.id, [
+          { op: 'set', path: '/title', value: 'Must not persist' },
+        ]),
+      ).rejects.toThrow('Quota exceeded')
+    } finally {
+      database.operationOutbox.hook('creating').unsubscribe(quotaFailure)
+    }
+
+    await expect(getCachedWorkspace(database, entry.id)).resolves.toMatchObject({
+      state: { title: 'Before' },
+      nextOperationSequence: 0,
+    })
+    await expect(listWorkspaceOperations(database, entry.id)).resolves.toEqual([])
+  })
+
+  test('deduplicates an identical local operation ID without applying it twice', async () => {
+    const entry = workspace()
+    await cacheWorkspace(database, entry)
+    const operationId = randomUUID()
+    const changes = [{ op: 'set' as const, path: '/title', value: 'After' }]
+
+    const first = await captureWorkspaceEdit(database, entry.id, changes, operationId, 300)
+    const retry = await captureWorkspaceEdit(database, entry.id, changes, operationId, 301)
+
+    expect(retry.operation).toMatchObject({
+      operationId,
+      sequence: 1,
+      createdAt: 300,
+    })
+    expect(retry.state).toEqual({ title: 'After' })
+    expect(await listWorkspaceOperations(database, entry.id)).toHaveLength(1)
+    expect(first.state).toEqual(retry.state)
   })
 
   test('rejects an oversized operation without changing cache or outbox', async () => {

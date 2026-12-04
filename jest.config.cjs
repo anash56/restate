@@ -9,6 +9,7 @@ module.exports = {
           module: 'CommonJS',
           moduleResolution: 'Node',
           target: 'ES2022',
+          jsx: 'react-jsx',
           esModuleInterop: true,
           strict: true,
           skipLibCheck: true,
@@ -22,6 +23,7 @@ module.exports = {
   },
   moduleNameMapper: {
     '^@restate/contracts$': '<rootDir>/packages/contracts/src/index.ts',
+    '\\.(css)$': '<rootDir>/jest.style-mock.cjs',
     '^(\\.{1,2}/.*)\\.js$': '$1',
   },
   setupFiles: ['fake-indexeddb/auto'],

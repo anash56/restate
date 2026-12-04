@@ -1,8 +1,8 @@
 # ReState
 
-ReState is an offline-first workspace recovery and synchronization platform. The repository implements the Phase 1 persistence foundations and Phase 2 authenticated workspace APIs with transactional JSON operation processing.
+ReState is an offline-first workspace recovery and synchronization platform. The repository implements Phase 1 persistence foundations, Phase 2 authenticated workspace APIs with transactional JSON operation processing, and Phase 3 local editing with an IndexedDB outbox and REST synchronization coordinator.
 
-The [architecture proposal](./ARCHITECTURE.md) remains the source of truth. Offline synchronization orchestration, background workers, and realtime collaboration are later phases.
+The [architecture proposal](./ARCHITECTURE.md) remains the source of truth. Socket.IO notifications, background workers, and collaborative Yjs synchronization remain later phases.
 
 ## Prerequisites
 
@@ -49,7 +49,7 @@ npm run db:migrate -- --name phase1_followup
 
 Shared Zod schemas and deterministic request hashing are in `packages/contracts`. Initial limits are centralized there: workspace JSON and operation envelopes are capped at 1 MiB, JSON nesting at 64 levels, operations at 100 changes, JSON Pointers at 1,024 characters/64 segments, Yjs updates at 256 KiB, Yjs state vectors at 64 KiB, and exports at 10 MiB. The architecture specifies the 1 MiB workspace-state target; the remaining numeric caps are initial implementation choices.
 
-Dexie stores cached workspaces, ordered local operation intents, and binary Yjs updates in IndexedDB. `persistWorkspaceAndOperation` commits a workspace cache update and its outbox intent in one IndexedDB transaction. This phase does not include network synchronization or automatic rebase.
+Dexie stores cached workspaces, ordered local operation intents, binary Yjs updates, sync conflicts, and workspace leases in IndexedDB. `captureWorkspaceEdit` atomically persists the changed workspace and its outbox intent before the edit is reported as durable. The React app hydrates the last workspace on startup, saves JSON edits locally first, and triggers synchronization on startup and when connectivity returns. `WorkspaceSyncCoordinator` submits intents in order through the authenticated REST client, retries uncertain submissions with the same operation ID and body, reconciles canonical state, and pauses on conflicts. The UI displays both conflict candidates without selecting or overwriting either one. OIDC access tokens entered in the app are held in memory only and must be re-entered after a reload. Socket.IO notifications, background workers, and Yjs server synchronization remain out of scope.
 
 Stop the infrastructure without deleting its data:
 
@@ -65,6 +65,7 @@ npm run dev
 
 The frontend is served by Vite at <http://localhost:5173>. The API listens on `0.0.0.0` and defaults to port `3000`.
 Protected `/v1` routes require a JWT signed with RS256 by a key in the configured JWKS. The API verifies issuer, audience, expiry, and subject, and requires a well-formed issue-time claim before using the subject as the user ID.
+The frontend API base URL is read from the `restate-api-base-url` meta tag in `apps/web/index.html` (default: `http://localhost:3000`); set it to the deployed API origin when hosting the frontend elsewhere.
 
 The frontend and API can also be started independently:
 

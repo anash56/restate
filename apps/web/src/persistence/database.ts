@@ -1,13 +1,19 @@
 import Dexie, { type Table } from 'dexie'
 import {
   DocumentIdSchema,
+  JsonChangeSchema,
   LocalOperationIntentSchema,
   OperationIdSchema,
   WorkspaceCreationSchema,
   WorkspaceIdSchema,
+  WorkspaceStateSchema,
   YjsUpdateBytesSchema,
+  parseJsonPointer,
+  validateJsonPointerAgainstValue,
+  canonicalJsonStringify,
   type JsonChange,
   type JsonObject,
+  type JsonValue,
 } from '@restate/contracts'
 
 export interface WorkspaceCacheRecord {
@@ -26,10 +32,44 @@ export interface OperationOutboxRecord {
   baseVersion: number
   baseState: JsonObject
   changes: JsonChange[]
-  deliveryStatus: 'queued' | 'sending' | 'uncertain' | 'acknowledged'
+  deliveryStatus:
+    | 'queued'
+    | 'sending'
+    | 'uncertain'
+    | 'accepted'
+    | 'acknowledged'
+    | 'conflict'
+    | 'failed'
   attemptCount: number
   createdAt: number
   nextAttemptAt: number | null
+  lastErrorCode?: string | null
+  resolvesConflictOperationId?: string | null
+  acceptedResultVersion?: number | null
+  acceptedResultState?: JsonObject | null
+}
+
+export interface SyncConflictRecord {
+  operationId: string
+  workspaceId: string
+  baseVersion: number
+  baseState: JsonObject
+  serverVersion: number
+  serverState: JsonObject | null
+  localState: JsonObject
+  conflictingPaths: string[]
+  baseValues: Record<string, JsonValue>
+  currentValues: Record<string, JsonValue>
+  proposedValues: Record<string, JsonValue>
+  createdAt: number
+  resolvedByOperationId: string | null
+  resolvedAt: number | null
+}
+
+export interface WorkspaceSyncLease {
+  workspaceId: string
+  ownerId: string
+  expiresAt: number
 }
 
 export interface YjsUpdateRecord {
@@ -65,11 +105,98 @@ export interface CachedWorkspaceInput {
   updatedAt: number
 }
 
+export interface LocalEditResult {
+  operation: OperationOutboxRecord
+  state: JsonObject
+  durable: true
+}
+
+export function applyWorkspaceChanges(
+  base: JsonObject,
+  changes: readonly JsonChange[],
+): JsonObject {
+  const state = WorkspaceStateSchema.parse(JSON.parse(JSON.stringify(base)))
+  const normalizedChanges = changes.map((change) =>
+    JsonChangeSchema.parse(JSON.parse(JSON.stringify(change))),
+  )
+
+  for (const change of normalizedChanges) {
+    const segments = validateAndGetSegments(change.path, state, change.op === 'set')
+    let parent: JsonValue = state
+
+    for (const segment of segments.slice(0, -1)) {
+      if (Array.isArray(parent)) {
+        const index = Number(segment)
+        const child: JsonValue | undefined = parent[index]
+        if (child === undefined) {
+          throw new TypeError('JSON Pointer does not exist in the local state')
+        }
+        parent = child
+      } else if (parent !== null && typeof parent === 'object') {
+        const child: JsonValue | undefined = parent[segment]
+        if (child === undefined) {
+          throw new TypeError('JSON Pointer does not exist in the local state')
+        }
+        parent = child
+      } else {
+        throw new TypeError('JSON Pointer traverses a non-container local value')
+      }
+    }
+
+    const finalSegment = segments[segments.length - 1]
+    if (finalSegment === undefined) {
+      throw new TypeError('Root replacement is not supported')
+    }
+
+    if (Array.isArray(parent)) {
+      const index = Number(finalSegment)
+      if (change.op === 'set') {
+        if (index > parent.length) {
+          throw new TypeError('Array index is outside the local state bounds')
+        }
+        if (index === parent.length) {
+          parent.push(change.value)
+        } else {
+          parent[index] = change.value
+        }
+      } else {
+        parent.splice(index, 1)
+      }
+    } else if (parent !== null && typeof parent === 'object') {
+      if (change.op === 'set') {
+        Object.defineProperty(parent, finalSegment, {
+          value: change.value,
+          enumerable: true,
+          configurable: true,
+          writable: true,
+        })
+      } else {
+        delete parent[finalSegment]
+      }
+    } else {
+      throw new TypeError('JSON Pointer traverses a non-container local value')
+    }
+  }
+
+  return WorkspaceStateSchema.parse(state)
+}
+
+function validateAndGetSegments(
+  path: string,
+  state: JsonObject,
+  allowMissingFinal: boolean,
+): string[] {
+  validateJsonPointerAgainstValue(path, state, allowMissingFinal)
+  return parseJsonPointer(path)
+}
+
 export class ReStateDatabase extends Dexie {
   workspaces!: Table<WorkspaceCacheRecord, string>
   operationOutbox!: Table<OperationOutboxRecord, string>
   yjsUpdates!: Table<YjsUpdateRecord, [string, string]>
   yjsDocumentCursors!: Table<YjsDocumentCursor, string>
+  syncConflicts!: Table<SyncConflictRecord, string>
+  syncLeases!: Table<WorkspaceSyncLease, string>
 
   constructor(name = 'restate-local') {
     super(name)
@@ -81,6 +208,16 @@ export class ReStateDatabase extends Dexie {
       yjsUpdates:
         '&[documentId+clientUpdateId], documentId, [documentId+localSequence], [documentId+createdAt], deliveryStatus',
       yjsDocumentCursors: '&documentId',
+    })
+    this.version(2).stores({
+      workspaces: '&id, updatedAt',
+      operationOutbox:
+        '&operationId, workspaceId, [workspaceId+sequence], [workspaceId+deliveryStatus], createdAt, deliveryStatus',
+      yjsUpdates:
+        '&[documentId+clientUpdateId], documentId, [documentId+localSequence], [documentId+createdAt], deliveryStatus',
+      yjsDocumentCursors: '&documentId',
+      syncConflicts: '&operationId, workspaceId, createdAt, resolvedAt',
+      syncLeases: '&workspaceId, expiresAt',
     })
   }
 }
@@ -188,6 +325,86 @@ export async function persistWorkspaceAndOperation(
       await database.operationOutbox.add(outboxRecord)
 
       return outboxRecord
+    },
+  )
+}
+
+export async function captureWorkspaceEdit(
+  database: ReStateDatabase,
+  workspaceId: string,
+  changes: JsonChange[],
+  operationId: string = globalThis.crypto.randomUUID(),
+  createdAt = Date.now(),
+): Promise<LocalEditResult> {
+  const parsedWorkspaceId = WorkspaceIdSchema.parse(workspaceId)
+  const parsedOperationId = OperationIdSchema.parse(operationId)
+  const parsedChanges = changes.map((change) =>
+    JsonChangeSchema.parse(JSON.parse(JSON.stringify(change))),
+  )
+  if (!Number.isSafeInteger(createdAt) || createdAt < 0) {
+    throw new TypeError('Operation timestamp must be a non-negative safe integer')
+  }
+
+  return database.transaction(
+    'rw',
+    database.workspaces,
+    database.operationOutbox,
+    async () => {
+      const workspace = await database.workspaces.get(parsedWorkspaceId)
+      if (!workspace) {
+        throw new Error('Workspace is not cached locally')
+      }
+
+      const existing = await database.operationOutbox.get(parsedOperationId)
+      if (existing) {
+        const sameRequest =
+          existing.workspaceId === parsedWorkspaceId &&
+          canonicalJsonStringify(JSON.parse(JSON.stringify(existing.changes))) ===
+            canonicalJsonStringify(parsedChanges)
+        if (!sameRequest) {
+          throw new Error('Operation ID is already used by a different local intent')
+        }
+        return { operation: existing, state: workspace.state, durable: true }
+      }
+
+      const parsedIntent = LocalOperationIntentSchema.parse({
+        operationId: parsedOperationId,
+        workspaceId: parsedWorkspaceId,
+        baseVersion: workspace.serverVersion,
+        baseState: WorkspaceStateSchema.parse(JSON.parse(JSON.stringify(workspace.state))),
+        changes: parsedChanges,
+        deliveryStatus: 'queued',
+        attemptCount: 0,
+        createdAt,
+        nextAttemptAt: null,
+      })
+      const state = WorkspaceStateSchema.parse(applyWorkspaceChanges(workspace.state, parsedChanges))
+      const sequence = workspace.nextOperationSequence + 1
+      if (!Number.isSafeInteger(sequence)) {
+        throw new RangeError('Workspace operation sequence exceeded the safe integer range')
+      }
+
+      const operation: OperationOutboxRecord = {
+        operationId: parsedIntent.operationId,
+        workspaceId: parsedIntent.workspaceId,
+        sequence,
+        baseVersion: parsedIntent.baseVersion,
+        baseState: parsedIntent.baseState,
+        changes: parsedIntent.changes,
+        deliveryStatus: 'queued',
+        attemptCount: 0,
+        createdAt,
+        nextAttemptAt: null,
+        resolvesConflictOperationId: null,
+      }
+      await database.workspaces.put({
+        ...workspace,
+        state,
+        updatedAt: createdAt,
+        nextOperationSequence: sequence,
+      })
+      await database.operationOutbox.add(operation)
+      return { operation, state, durable: true }
     },
   )
 }
