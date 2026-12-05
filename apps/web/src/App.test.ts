@@ -679,3 +679,94 @@ test('rejects stale conflict resolutions, refreshes the candidate, and submits t
   })
   expect(container.textContent).toContain('Conflict resolved. The merged workspace is synchronized.')
 })
+test('retries the same uncertain operation after an application reload when the first response is lost after commit', async () => {
+  await seedWorkspace(workspaceIdForCurrentTest)
+  const api = createApiFixture()
+  const originalSubmit = api.submitOperation.getMockImplementation()
+  if (!originalSubmit) {
+    throw new Error('The operation API fixture is missing its submit implementation')
+  }
+
+  const storedOutcomes = new Map<string, RemoteOperationOutcome>()
+  let loseFirstResponse = true
+  api.submitOperation.mockImplementation(async (workspaceId, operation) => {
+    const existing = storedOutcomes.get(operation.operationId)
+    if (existing) {
+      return { ...existing, replayed: true }
+    }
+
+    const outcome = await originalSubmit(workspaceId, operation)
+    storedOutcomes.set(operation.operationId, outcome)
+    if (loseFirstResponse) {
+      loseFirstResponse = false
+      throw new Error('simulated lost response after server commit')
+    }
+    return outcome
+  })
+
+  await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
+  await waitFor(
+    () => container.querySelector('#workspace-state') !== null,
+    'Cached workspace did not hydrate',
+  )
+  await editState('Committed once across reload')
+  await saveLocalEdit()
+
+  setOnline(true)
+  await act(async () => window.dispatchEvent(new Event('online')))
+  await waitFor(
+    async () =>
+      (await listWorkspaceOperations(database, workspaceIdForCurrentTest)).some(
+        (operation) => operation.deliveryStatus === 'uncertain',
+      ),
+    'The lost response was not persisted as an uncertain operation',
+  )
+
+  const uncertainOperations = await listWorkspaceOperations(database, workspaceIdForCurrentTest)
+  expect(uncertainOperations).toHaveLength(1)
+  const operationId = uncertainOperations[0]?.operationId
+  if (!operationId) {
+    throw new Error('The uncertain operation ID was not persisted')
+  }
+  expect(uncertainOperations[0]).toMatchObject({
+    operationId,
+    deliveryStatus: 'uncertain',
+    attemptCount: 1,
+  })
+  expect(api.server.version).toBe(2)
+  expect(api.server.state).toEqual({
+    draft: { title: 'Committed once across reload', summary: 'Initial summary' },
+  })
+  expect(api.submitOperation).toHaveBeenCalledTimes(1)
+
+  await act(async () => {
+    root.unmount()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+
+  // Simulate the retry delay elapsing while the application is closed.
+  await database.operationOutbox.update(operationId, { nextAttemptAt: Date.now() })
+  await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
+
+  let acknowledged = false
+  for (let attempt = 0; attempt < 300; attempt += 1) {
+    const operation = await database.operationOutbox.get(operationId)
+    if (operation?.deliveryStatus === 'acknowledged') {
+      acknowledged = true
+      break
+    }
+    await new Promise((resolve) => setTimeout(resolve, 20))
+  }
+
+  expect(acknowledged).toBe(true)
+  expect(api.submitOperation).toHaveBeenCalledTimes(2)
+  expect(api.submitOperation.mock.calls[1]).toEqual(api.submitOperation.mock.calls[0])
+  expect(api.server.version).toBe(2)
+  expect(api.server.state).toEqual({
+    draft: { title: 'Committed once across reload', summary: 'Initial summary' },
+  })
+  expect(await database.operationOutbox.get(operationId)).toMatchObject({
+    deliveryStatus: 'acknowledged',
+    attemptCount: 2,
+  })
+})
