@@ -111,6 +111,7 @@ export class WorkspaceSyncCoordinator {
     conflictOperationId: string,
     changes: JsonChange[],
     operationId = globalThis.crypto.randomUUID(),
+    expectedServerVersion?: number,
   ): Promise<WorkspaceSyncResult> {
     const now = this.now()
     const canonicalOperationId = conflictOperationId
@@ -120,8 +121,11 @@ export class WorkspaceSyncCoordinator {
     }
 
     const canonical = await this.api.getWorkspaceState(conflict.workspaceId)
-    if (canonical.version < conflict.serverVersion) {
-      throw new WorkspaceApiTransportError('Canonical workspace response was stale.')
+    const expectedVersion = expectedServerVersion ?? conflict.serverVersion
+    if (canonical.version !== expectedVersion) {
+      throw new WorkspaceApiTransportError(
+        'The server workspace changed after this conflict was loaded. Refresh the server candidate before resolving.',
+      )
     }
 
     const workspaceId = WorkspaceIdSchema.parse(conflict.workspaceId)
@@ -190,6 +194,43 @@ export class WorkspaceSyncCoordinator {
     )
 
     return this.syncWorkspace(workspaceId)
+  }
+
+  async refreshConflictCandidate(conflictOperationId: string): Promise<void> {
+    const conflict = await this.database.syncConflicts.get(conflictOperationId)
+    if (!conflict || conflict.resolvedAt !== null) {
+      throw new Error('An unresolved local conflict was not found')
+    }
+
+    const canonical = await this.api.getWorkspaceState(conflict.workspaceId)
+    if (canonical.version < conflict.serverVersion) {
+      throw new WorkspaceApiTransportError('Canonical workspace response was stale.')
+    }
+
+    await this.database.transaction(
+      'rw',
+      this.database.workspaces,
+      this.database.syncConflicts,
+      async () => {
+        const currentConflict = await this.database.syncConflicts.get(conflictOperationId)
+        const workspace = await this.database.workspaces.get(conflict.workspaceId)
+        if (!currentConflict || currentConflict.resolvedAt !== null || !workspace) {
+          throw new Error('Conflict or workspace changed while refreshing the server candidate')
+        }
+        await this.database.syncConflicts.put({
+          ...currentConflict,
+          serverVersion: canonical.version,
+          serverState: canonical.state,
+        })
+        if (canonical.version >= workspace.serverVersion) {
+          await this.database.workspaces.put({
+            ...workspace,
+            serverVersion: canonical.version,
+            updatedAt: canonical.updatedAt,
+          })
+        }
+      },
+    )
   }
 
   async retryFailedOperation(operationId: string): Promise<WorkspaceSyncResult> {

@@ -186,6 +186,7 @@ export function App({
   const [yjsPersistenceError, setYjsPersistenceError] = useState('')
   const [conflictDrafts, setConflictDrafts] = useState<Record<string, string>>({})
   const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(null)
+  const [refreshingConflictId, setRefreshingConflictId] = useState<string | null>(null)
   const [userId, setUserId] = useState('')
   const [isSigningIn, setIsSigningIn] = useState(false)
   const [hasAccessToken, setHasAccessToken] = useState(Boolean(suppliedApi))
@@ -743,7 +744,12 @@ export function App({
     setError('')
     setNotice('')
     try {
-      const result = await services.coordinator.resolveConflict(conflict.operationId, changes)
+      const result = await services.coordinator.resolveConflict(
+        conflict.operationId,
+        changes,
+        undefined,
+        conflict.serverVersion,
+      )
       await services.store.getState().hydrate(conflict.workspaceId)
       setConflictDrafts((current) => {
         const next = { ...current }
@@ -766,6 +772,29 @@ export function App({
       setError(errorMessage(resolutionError))
     } finally {
       setResolvingConflictId(null)
+    }
+  }
+
+  async function refreshWorkspaceConflict(conflict: SyncConflictRecord): Promise<void> {
+    if (!isOnline || !hasAccessToken) {
+      setError('Connect to the API while online before refreshing a workspace conflict.')
+      return
+    }
+    if (resolvingConflictId !== null || refreshingConflictId !== null) {
+      return
+    }
+
+    setRefreshingConflictId(conflict.operationId)
+    setError('')
+    setNotice('')
+    try {
+      await services.coordinator.refreshConflictCandidate(conflict.operationId)
+      await services.store.getState().hydrate(conflict.workspaceId)
+      setNotice('Latest server candidate loaded. Review it before submitting your resolution.')
+    } catch (refreshError) {
+      setError(errorMessage(refreshError))
+    } finally {
+      setRefreshingConflictId(null)
     }
   }
 
@@ -1123,7 +1152,7 @@ export function App({
           <div className="editor-actions conflict-resolution-actions">
             <button
               type="button"
-              disabled={!isOnline || !hasAccessToken || !conflict.serverState || resolvingConflictId !== null}
+              disabled={!isOnline || !hasAccessToken || !conflict.serverState || resolvingConflictId !== null || refreshingConflictId !== null}
               onClick={() => void resolveWorkspaceConflict(conflict)}
             >
               {resolvingConflictId === conflict.operationId ? 'Resolvingâ€¦' : 'Save merged version and resume sync'}
@@ -1131,7 +1160,15 @@ export function App({
             <button
               type="button"
               className="button-secondary"
-              disabled={resolvingConflictId !== null}
+              disabled={!isOnline || !hasAccessToken || resolvingConflictId !== null || refreshingConflictId !== null}
+              onClick={() => void refreshWorkspaceConflict(conflict)}
+            >
+              {refreshingConflictId === conflict.operationId ? 'Refreshing...' : 'Refresh server candidate'}
+            </button>
+            <button
+              type="button"
+              className="button-secondary"
+              disabled={resolvingConflictId !== null || refreshingConflictId !== null}
               onClick={() => setConflictDrafts((current) => ({
                 ...current,
                 [conflict.operationId]: JSON.stringify(conflict.localState, null, 2),

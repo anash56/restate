@@ -582,7 +582,7 @@ test('displays both candidates and pauses rather than overwriting a conflict', a
   setOnline(true)
   await act(async () => window.dispatchEvent(new Event('online')))
   await waitFor(
-    () => container.textContent?.includes('Conflict needs your attention') ?? false,
+    () => container.textContent?.includes('Review and resolve this conflict') ?? false,
     'Conflict state was not displayed',
   )
 
@@ -596,4 +596,86 @@ test('displays both candidates and pauses rather than overwriting a conflict', a
   expect(await listWorkspaceOperations(database, workspaceIdForCurrentTest)).toMatchObject([
     { deliveryStatus: 'conflict' },
   ])
+})
+
+test('rejects stale conflict resolutions, refreshes the candidate, and submits the reviewed merge', async () => {
+  await seedWorkspace(workspaceIdForCurrentTest)
+  const api = createApiFixture()
+  await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
+  await waitFor(
+    () => container.querySelector('#workspace-state') !== null,
+    'Cached workspace did not hydrate',
+  )
+
+  await editState('Local candidate')
+  await saveLocalEdit()
+  api.server.state = { draft: { title: 'Remote candidate', summary: 'Remote summary' } }
+  api.server.version = 2
+
+  setOnline(true)
+  await act(async () => window.dispatchEvent(new Event('online')))
+  await waitFor(
+    () => container.textContent?.includes('Review and resolve this conflict') ?? false,
+    'Conflict state was not displayed',
+  )
+
+  const resolutionEditor = container.querySelector<HTMLTextAreaElement>('.conflict-resolution-editor')
+  if (!resolutionEditor) {
+    throw new Error('Conflict resolution editor was not rendered')
+  }
+
+  await setInputValue(resolutionEditor, '{ invalid json')
+  await act(async () => {
+    findButton('Save merged version and resume sync').click()
+  })
+  await waitFor(
+    () => container.textContent?.includes('The merged workspace JSON is invalid') ?? false,
+    'Invalid merged JSON was not rejected',
+  )
+  expect(api.submitOperation).not.toHaveBeenCalled()
+
+  // Simulate another device committing a newer revision after this conflict was displayed.
+  api.server.state = { draft: { title: 'Remote candidate', summary: 'Newest remote summary' } }
+  api.server.version = 3
+  await setInputValue(
+    resolutionEditor,
+    JSON.stringify({ draft: { title: 'Local candidate', summary: 'Newest remote summary' } }, null, 2),
+  )
+  await act(async () => {
+    findButton('Save merged version and resume sync').click()
+  })
+  await waitFor(
+    () => container.textContent?.includes('server workspace changed after this conflict was loaded') ?? false,
+    'Stale server version was not rejected',
+  )
+  expect(api.submitOperation).not.toHaveBeenCalled()
+  expect(resolutionEditor.value).toContain('Newest remote summary')
+
+  await act(async () => {
+    findButton('Refresh server candidate').click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await waitFor(
+    () => container.textContent?.includes('Latest server candidate loaded') ?? false,
+    'Latest server candidate was not refreshed',
+  )
+
+  await setInputValue(
+    resolutionEditor,
+    JSON.stringify({ draft: { title: 'Local candidate', summary: 'Newest remote summary' } }, null, 2),
+  )
+  await act(async () => {
+    findButton('Save merged version and resume sync').click()
+  })
+  await waitFor(
+    () => container.querySelector('.conflict-panel') === null,
+    'Resolved conflict remained visible after synchronization',
+  )
+
+  expect(api.submitOperation).toHaveBeenCalledTimes(1)
+  expect(api.server.version).toBe(4)
+  expect(api.server.state).toEqual({
+    draft: { title: 'Local candidate', summary: 'Newest remote summary' },
+  })
+  expect(container.textContent).toContain('Conflict resolved. The merged workspace is synchronized.')
 })
