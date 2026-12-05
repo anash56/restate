@@ -6,5 +6,6 @@ export interface HealthResponse {
 export * from './canonical-hash.js'
 export * from './json-pointer.js'
 export * from './limits.js'
+export * from './realtime.js'
 export * from './schemas.js'
 export * from './workspace-merge.js'

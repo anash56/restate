@@ -17,6 +17,7 @@ import {
   type WorkspaceApiClient,
 } from './api/client.js'
 import { WorkspaceSyncCoordinator } from './sync/coordinator.js'
+import { WorkspaceRealtimeClient } from './sync/realtime.js'
 import { createWorkspaceStore } from './state/workspace-store.js'
 import './App.css'
 
@@ -92,6 +93,25 @@ function getApiBaseUrl(): string {
   )
 }
 
+function getSocketTransports(): Array<'websocket' | 'polling'> {
+  const configured =
+    document.querySelector<HTMLMetaElement>('meta[name="restate-socket-transports"]')?.content ||
+    'websocket'
+  const transports = configured
+    .split(',')
+    .map((transport) => transport.trim())
+    .filter(Boolean)
+  const parsed = transports.filter(isSocketTransport)
+  if (transports.length === 0 || parsed.length !== transports.length) {
+    throw new Error('Socket transports must be websocket and/or polling.')
+  }
+  return [...new Set(parsed)]
+}
+
+function isSocketTransport(value: string): value is 'websocket' | 'polling' {
+  return value === 'websocket' || value === 'polling'
+}
+
 export function App({
   database = localDatabase,
   api: suppliedApi,
@@ -125,6 +145,7 @@ export function App({
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null)
   const [tokenInput, setTokenInput] = useState('')
   const [hasAccessToken, setHasAccessToken] = useState(Boolean(suppliedApi))
+  const [accessTokenRevision, setAccessTokenRevision] = useState(0)
   const [isOnline, setIsOnline] = useState(() => navigator.onLine)
   const [stateDraft, setStateDraft] = useState('')
   const [error, setError] = useState('')
@@ -223,6 +244,38 @@ export function App({
   }, [activeWorkspaceId, hasAccessToken, isOnline, synchronize])
 
   useEffect(() => {
+    if (!activeWorkspaceId || !hasAccessToken || !isOnline || suppliedApi) {
+      return
+    }
+
+    let transports: Array<'websocket' | 'polling'>
+    try {
+      transports = getSocketTransports()
+    } catch (configError) {
+      setError(errorMessage(configError))
+      return
+    }
+
+    const realtime = new WorkspaceRealtimeClient({
+      url: getApiBaseUrl(),
+      workspaceId: activeWorkspaceId,
+      getAccessToken: async () => accessTokenRef.current || null,
+      synchronize: () => synchronize(activeWorkspaceId),
+      onError: setError,
+      transports,
+    })
+    realtime.start()
+    return () => realtime.stop()
+  }, [
+    accessTokenRevision,
+    activeWorkspaceId,
+    hasAccessToken,
+    isOnline,
+    suppliedApi,
+    synchronize,
+  ])
+
+  useEffect(() => {
     const previousState = workspaceStateRef.current
     let hasUncommittedChanges = false
     if (previousState && stateDraftRef.current) {
@@ -294,6 +347,7 @@ export function App({
     }
     accessTokenRef.current = token
     setHasAccessToken(Boolean(token) || Boolean(suppliedApi))
+    setAccessTokenRevision((revision) => revision + 1)
     setTokenInput('')
     setError('')
     setNotice('Access token is held in memory only.')

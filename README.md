@@ -1,8 +1,8 @@
 # ReState
 
-ReState is an offline-first workspace recovery and synchronization platform. The repository implements PostgreSQL-backed authenticated workspace APIs, Phase 3 local editing with an IndexedDB outbox and REST synchronization coordinator, and Phase 4 asynchronous exports with a PostgreSQL transactional outbox and BullMQ.
+ReState is an offline-first workspace recovery and synchronization platform. The repository implements PostgreSQL-backed authenticated workspace APIs, an IndexedDB outbox and REST synchronization coordinator, Phase 4 asynchronous exports with a PostgreSQL transactional outbox and BullMQ, and Phase 5 multi-instance Socket.IO change hints.
 
-The [architecture document](./ARCHITECTURE.md) remains the source of truth. Socket.IO notifications and collaborative Yjs synchronization remain later phases.
+The [architecture document](./ARCHITECTURE.md) remains the source of truth. Collaborative Yjs server synchronization remains a later phase.
 
 ## Prerequisites
 
@@ -49,7 +49,7 @@ npm run db:migrate -- --name phase1_followup
 
 Shared Zod schemas and deterministic request hashing are in `packages/contracts`. Initial limits are centralized there: workspace JSON and operation envelopes are capped at 1 MiB, JSON nesting at 64 levels, operations at 100 changes, JSON Pointers at 1,024 characters/64 segments, Yjs updates at 256 KiB, Yjs state vectors at 64 KiB, and exports at 10 MiB. The architecture specifies the 1 MiB workspace-state target; the remaining numeric caps are initial implementation choices.
 
-Dexie stores cached workspaces, ordered local operation intents, binary Yjs updates, sync conflicts, and workspace leases in IndexedDB. `captureWorkspaceEdit` atomically persists the changed workspace and its outbox intent before the edit is reported as durable. The React app hydrates the last workspace on startup, saves JSON edits locally first, and triggers synchronization on startup and when connectivity returns. `WorkspaceSyncCoordinator` submits intents in order through the authenticated REST client, retries uncertain submissions with the same operation ID and body, reconciles canonical state, and pauses on conflicts. The UI displays both conflict candidates without selecting or overwriting either one. OIDC access tokens entered in the app are held in memory only and must be re-entered after a reload. Socket.IO notifications, background workers, and Yjs server synchronization remain out of scope.
+Dexie stores cached workspaces, ordered local operation intents, binary Yjs updates, sync conflicts, and workspace leases in IndexedDB. `captureWorkspaceEdit` atomically persists the changed workspace and its outbox intent before the edit is reported as durable. The React app hydrates the last workspace on startup, saves JSON edits locally first, and triggers synchronization on startup and when connectivity returns. `WorkspaceSyncCoordinator` submits intents in order through the authenticated REST client, retries uncertain submissions with the same operation ID and body, reconciles canonical state, and pauses on conflicts. The UI displays both conflict candidates without selecting or overwriting either one. OIDC access tokens entered in the app are held in memory only and must be re-entered after a reload. Socket.IO provides ephemeral change hints that trigger canonical REST reconciliation; events never directly modify local state. Yjs server synchronization remains out of scope.
 
 Stop the infrastructure without deleting its data:
 
@@ -76,7 +76,7 @@ npm run dev --workspace @restate/server
 
 ### Run the API, dispatcher, and worker separately
 
-The API does not connect to Redis and remains available when the dispatcher or worker is offline. Start each process in a separate terminal:
+The API uses Redis only for Socket.IO cross-instance fanout, not for workspace state or BullMQ dispatch. PostgreSQL-backed REST operations remain canonical if Redis is unavailable; realtime hints may be missed and are recovered through REST after reconnect. The API remains available when the dispatcher or export worker is offline. Start each process in a separate terminal:
 
 ```powershell
 npm run dev:api
@@ -92,6 +92,14 @@ npm run dev:stack
 ```
 
 The Compose application services use a shared private development artifact volume. To stop the stack without deleting named data volumes, run `docker compose --profile app down`.
+
+### Real-time workspace hints
+
+The API authenticates Socket.IO handshakes with the same OIDC/JWT verifier as REST, using `auth.accessToken`; the verified subject is the only identity used for authorization. Clients join a workspace with `workspace:join`, and the server rechecks current membership both before and after joining. Owners, editors, and viewers may subscribe to read hints; inaccessible or revoked memberships are denied. Revocation notices and adapter room eviction are best-effort only: every API instance revalidates current PostgreSQL membership under workspace/member share locks before locally delivering a workspace hint, serialized against revocation's workspace update lock. Thus a missed revocation notice during Redis outage cannot grant future event delivery.
+
+Newly accepted JSON operations publish a validated `workspace:changed` event only after the PostgreSQL transaction commits. The originating API emits to its local authorized rooms while holding PostgreSQL membership locks, then sends an inter-server notification through the Redis adapter. Each receiving API independently checks and locks current membership before local delivery, so queued notifications arriving after a revocation cannot reach that member. The event payload contains only `eventType`, `workspaceId`, `version`, and `operationId`; it never includes workspace state. Revocation may also emit a `workspace:access-revoked` notice and attempt room eviction, but authorization does not depend on either ephemeral action. Events may be duplicated, reordered, delayed, or lost. The client coalesces hints and always reconciles through the existing authenticated REST coordinator on connection/reconnection; PostgreSQL and REST remain authoritative. Socket.IO is **not** a durable message system.
+
+Configure `SOCKET_CORS_ORIGINS` as a comma-separated exact origin allowlist; production requires this value. `SOCKET_TRANSPORTS` accepts `websocket`, `polling`, or both. The included frontend defaults to WebSocket-only via the `restate-socket-transports` meta setting in `apps/web/index.html`, avoiding HTTP polling affinity requirements. If polling is enabled in a deployment, its load balancer must use sticky sessions as well as the Redis adapter. All API instances must share the same Redis URL and queue prefix so the adapter uses the same fanout channels.
 
 Delivery is **at-least-once**, not exactly-once. A PostgreSQL transaction creates the export record and its outbox request together. The dispatcher claims outbox rows with `FOR UPDATE SKIP LOCKED`, publishes a deterministic `outbox-<id>-g<generation>` BullMQ ID, and marks the row dispatched only after enqueue succeeds. If the enqueue response or dispatcher acknowledgement is lost, PostgreSQL retains the request and a later generation may be published. Worker leases and generation fencing ensure stale attempts cannot publish a result; duplicate delivery observes the durable PostgreSQL completion and does not repeat the export effect.
 
@@ -121,7 +129,7 @@ Development exports use a private local filesystem directory (`EXPORT_STORAGE_DI
 | `npm run start:worker --workspace @restate/server` | Start the compiled worker process. |
 | `npm run dev:infra:down` | Stop Compose services; named data volumes are preserved. |
 
-`npm test` requires PostgreSQL and Redis to be running, `DATABASE_URL` to point to a dedicated development/test database, and `REDIS_URL` to point at the Redis instance. PostgreSQL/Redis integration tests use uniquely named fixtures and a unique BullMQ prefix, then clean them up; they do not drop the database, shared Redis keys, or existing tables.
+`npm test` requires PostgreSQL and Redis to be running, `DATABASE_URL` to point to a dedicated development/test database, and `REDIS_URL` to point at the Redis instance. PostgreSQL/Redis integration tests use uniquely named fixtures and a unique BullMQ prefix, then clean them up; they do not drop the database, shared Redis keys, or existing tables. The Phase 5 Redis-outage test temporarily stops and restarts only the running Redis container tagged as this repository's Compose service, including in a `finally` cleanup path. It verifies database commits during the outage, confirms the outage hint is missed, injects the captured stale hint after recovery to test membership revalidation, and verifies REST synchronization after reconnect. That test is skipped when Docker or this repository's running Compose Redis container is unavailable; start it with `npm run dev:infra` to run the real service outage case.
 
 ## Health endpoint
 

@@ -40,6 +40,7 @@ import {
   createExportArtifactStore,
   type ExportArtifactStore,
 } from './services/export-storage.js'
+import type { WorkspaceRealtimeService } from './realtime/workspace-events.js'
 
 const WorkspaceListResponseSchema = z.object({
   workspaces: z.array(WorkspaceMetadataSchema),
@@ -119,6 +120,7 @@ interface RouteDependencies {
   prisma: PrismaClient
   verifier: TokenVerifier
   artifactStore?: ExportArtifactStore
+  realtime?: WorkspaceRealtimeService
 }
 
 interface WorkspaceListRow {
@@ -330,7 +332,7 @@ export function createV1Router(dependencies: RouteDependencies): Router {
         workspaceId,
         actorId: identity.subject,
         request: parsed.data,
-      }),
+      }, dependencies.realtime),
     )
     response.status(result.status === 'conflict' ? 409 : 200).json(result)
   })
@@ -449,6 +451,7 @@ export function createV1Router(dependencies: RouteDependencies): Router {
         where: { workspaceId_userId: { workspaceId, userId: targetSubject } },
       })
     })
+    await dependencies.realtime?.revokeWorkspaceMember(workspaceId, targetSubject)
 
     response.status(204).end()
   })

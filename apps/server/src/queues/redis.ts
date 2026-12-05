@@ -5,7 +5,7 @@ import {
 } from './config.js'
 
 export function createRedisConnection(
-  config: QueueRuntimeConfig = queueRuntimeConfigFromEnvironment(),
+  config: Pick<QueueRuntimeConfig, 'redisUrl'> = queueRuntimeConfigFromEnvironment(),
 ): Redis {
   const connection = new Redis(config.redisUrl, {
     maxRetriesPerRequest: null,

@@ -41,9 +41,13 @@ services:
       NODE_ENV: development
       PORT: 3000
       DATABASE_URL: postgresql://${POSTGRES_USER:?Set POSTGRES_USER in .env}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:?Set POSTGRES_DB in .env}?schema=public
+      REDIS_URL: redis://redis:6379
+      QUEUE_PREFIX: restate-development
       OIDC_ISSUER: ${OIDC_ISSUER:?Set OIDC_ISSUER in .env}
       OIDC_AUDIENCE: ${OIDC_AUDIENCE:?Set OIDC_AUDIENCE in .env}
       OIDC_JWKS_URL: ${OIDC_JWKS_URL:?Set OIDC_JWKS_URL in .env}
+      SOCKET_CORS_ORIGINS: ${SOCKET_CORS_ORIGINS:-http://localhost:5173}
+      SOCKET_TRANSPORTS: ${SOCKET_TRANSPORTS:-websocket}
       EXPORT_STORAGE_DRIVER: filesystem
       EXPORT_STORAGE_DIRECTORY: /var/lib/restate/exports
     ports:

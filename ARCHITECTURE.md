@@ -1,7 +1,7 @@
 # ReState — Distributed Workspace Recovery & Synchronization Platform
 
 **Hackathon track:** SNH-WD-01 — StateSync Web  
-**Status:** Target architecture. Phases 1-3 are implemented in the repository; later-phase components remain proposed unless explicitly identified as implemented.
+**Status:** Target architecture. Phases 1-5 are implemented in the repository; later-phase components remain proposed unless explicitly identified as implemented.
 **Architecture style:** Modular monolith, with API, outbox dispatcher/reconciler, and BullMQ worker processes deployed as separate processes from the same logically organized backend.
 
 ## 1. Executive summary
@@ -513,7 +513,7 @@ Membership revocation takes effect at the commit of its PostgreSQL transaction. 
 
 Apply the same rule to workspace/state/history/operation/conflict reads, export status/download requests, Yjs state-vector reads, and socket room subscription: authorization is checked while holding the workspace and membership locks, with shared locks for reads and exclusive workspace locks for workspace mutations/revocation. An export accepted before revocation may finish as an already-authorized job, but a status/download request after revocation is denied unless the requester still has membership. A download stream authorized before revocation may finish as an in-flight response.
 
-Socket room joins are authorized under the same lock order, followed by a membership recheck after joining to close the check/join race. After a revocation commits, evict that user's sockets from the workspace and document rooms through the Socket.IO adapter. Socket events carry only non-content hints; an already-emitted hint may be in flight, but it cannot authorize a subsequent REST/Yjs fetch, which rechecks current membership. Do not send workspace state or Yjs update bytes in those hints.
+Socket room joins are authorized under the same lock order, followed by a membership recheck after joining to close the check/join race. After a revocation commits, attempt to evict that user's sockets from workspace and document rooms through the Socket.IO adapter, but do not rely on that ephemeral request for authorization safety. Each API instance handles workspace-change notifications by locking the workspace and all current membership rows `FOR SHARE`, then emitting only to that instance's rooms before releasing the transaction. Revocation takes the workspace `FOR UPDATE` lock, so it either commits before delivery and the revoked subject is excluded, or waits until an already-authorized local emission completes. Redis-delayed notifications are revalidated against PostgreSQL when they reach each instance. Socket events carry only non-content hints; they cannot authorize a subsequent REST/Yjs fetch, which rechecks current membership. Do not send workspace state or Yjs update bytes in those hints.
 
 ### Receipt replay
 
@@ -700,10 +700,17 @@ sequenceDiagram
 
 ### Events and delivery semantics
 
-- `workspace:changed`: `{ workspaceId, version }` after a JSON revision commits.
+- `workspace:changed`: `{ eventType, workspaceId, version, operationId }` after a new JSON revision commits.
+- `workspace:access-revoked`: `{ eventType, workspaceId }` sent to the revoked subject's authenticated sockets so clients can stop realtime activity.
 - `yjs:changed`: `{ documentId, sequence, updateId }` after a Yjs update commits. It is a hint only; clients fetch missing update bytes through authorized state-vector sync rather than relying on socket payload delivery.
 
 Rooms are `workspace:<workspaceId>` and `document:<documentId>`. Authenticate the handshake, authorize membership before joining, and authorize document edit permissions separately from read permissions. Events are ephemeral hints, not event history or canonical state.
+
+**Phase 5 implementation:** Socket.IO is attached to the API's HTTP server and uses the existing `REDIS_URL` and `QUEUE_PREFIX` configuration with distinct Redis publisher/subscriber connections. The handshake uses the existing OIDC verifier with `auth.accessToken`; the server disconnects sockets at token expiry. Strict shared Zod contracts validate join/leave requests and event metadata. A join checks current membership under the workspace/member lock order, joins server-derived rooms, then checks membership again. Accepted JSON operation hints are published by the domain service only after the PostgreSQL transaction commits; replayed operations do not emit another hint. The originating API emits locally under PostgreSQL `FOR SHARE` locks, then uses a Redis adapter inter-server notification; every receiving API re-reads and locks current workspace membership before local delivery. Revocation also sends a private notice and attempts local and adapter-wide room eviction, but safety does not depend on either ephemeral action. Neither the join payload nor the event payload accepts a role or workspace document.
+
+The React client authenticates and joins on each connection, coalesces higher-version hints, ignores duplicates/out-of-order versions, and asks the existing sync coordinator to fetch canonical REST state. It never writes workspace data from a socket event. Every successful socket connection also performs canonical reconciliation, so reconnect repairs missed hints. Redis failure can lose fanout but cannot roll back PostgreSQL state or prevent REST reconciliation; Socket.IO itself is not a durable message system.
+
+`SOCKET_CORS_ORIGINS` configures exact allowed origins and is required in production. `SOCKET_TRANSPORTS` configures `websocket`, `polling`, or both. The client and local deployment default to WebSocket-only. If polling is enabled for clients, the load balancer must provide sticky sessions in addition to the Redis adapter.
 
 The Socket.IO Redis adapter provides cross-instance room broadcast; it does **not** provide sticky sessions. Production target uses WebSocket-only transport behind a WebSocket-capable Render service. WebSocket-only transport avoids HTTP long-polling affinity requirements. If polling is enabled later, sticky sessions are required for transport affinity, and the Redis adapter is still required for cross-instance room fanout; neither substitutes for the other.
 
@@ -1015,10 +1022,10 @@ All technologies in the agreed stack remain part of the target architecture. The
 
 ### Phase 5 — Multi-instance Socket.IO and reconnect reconciliation
 
-- Configure Socket.IO Redis adapter and workspace/document rooms.
-- Use WebSocket-only transport on Render. Implement authentication, room authorization, workspace change hints, and reconnect REST reconciliation.
+- **Implemented:** Socket.IO Redis adapter, authenticated workspace rooms, metadata-only post-commit hints, membership-revocation eviction, and React reconciliation on hints/reconnect.
+- **Verified:** Two API instances connected to PostgreSQL/Redis; authorized cross-instance fanout; rejected invalid/expired credentials and unauthorized/malformed room joins; confirmed duplicate/out-of-order hint handling and canonical REST repair. An integration test stops and restarts the repository's Redis Compose container while an operation and membership revocation occur, confirms PostgreSQL commits and the outage notification is missed, then injects the captured stale hint after recovery to verify revalidation blocks the revoked socket. It also verifies unauthorized rejoin is denied and reconnect restores canonical state through REST.
 
-**Acceptance:** Two backend instances; edit through A and observe hint on a client connected to B; disable Redis/miss event and verify B repairs via REST after reconnect. Verify unauthorized room join is rejected and revocation evicts already joined sockets across instances.
+**Acceptance:** Two backend instances; edit through A and observe hint on a client connected to B; stop/restart Redis and verify PostgreSQL commits, receiving instances revalidate membership, and clients repair through REST after reconnect. Verify unauthorized room joins and reconnects are rejected, including when a revocation notice/eviction could not cross instances during the outage. The Redis stop/restart test requires Docker and the running Redis container created by this repository's Compose project; Jest skips that case when the matching container is unavailable.
 
 ### Phase 6 — Yjs local persistence and server synchronization
 

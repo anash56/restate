@@ -5,11 +5,13 @@ import type { TokenVerifier } from './auth/oidc.js'
 import { errorHandler, requestIdMiddleware } from './http/errors.js'
 import { createV1Router } from './routes.js'
 import type { ExportArtifactStore } from './services/export-storage.js'
+import type { WorkspaceRealtimeService } from './realtime/workspace-events.js'
 
 export interface AppDependencies {
   prisma: PrismaClient
   verifier: TokenVerifier
   artifactStore?: ExportArtifactStore
+  realtime?: WorkspaceRealtimeService
 }
 
 export function createApp(dependencies: AppDependencies) {

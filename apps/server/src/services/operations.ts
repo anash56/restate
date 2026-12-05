@@ -19,6 +19,7 @@ import {
 } from '../domain/merge.js'
 import { ApiError } from '../http/errors.js'
 import { lockAuthorizedWorkspace } from './workspace-access.js'
+import type { WorkspaceRealtimeService } from '../realtime/workspace-events.js'
 
 const StoredAcceptedDataSchema = z.object({ resultState: WorkspaceStateSchema }).strict()
 
@@ -175,6 +176,7 @@ function isUniqueConstraintError(error: unknown): boolean {
 export async function executeOperation(
   prisma: PrismaClient,
   input: OperationInput,
+  realtime?: Pick<WorkspaceRealtimeService, 'publishWorkspaceChanged'>,
 ): Promise<OperationResponse> {
   const requestHash = await hashCanonicalOperationRequest({
     operationId: input.request.operationId,
@@ -186,7 +188,7 @@ export async function executeOperation(
   })
 
   try {
-    return await prisma.$transaction(async (transaction) => {
+    const result = await prisma.$transaction(async (transaction) => {
       await lockAuthorizedWorkspace(
         transaction,
         input.workspaceId,
@@ -326,6 +328,23 @@ export async function executeOperation(
 
       return readStoredOutcome(operation, false)
     })
+    if (result.status === 'accepted' && !result.replayed && realtime) {
+      try {
+        await realtime.publishWorkspaceChanged({
+          eventType: 'workspace:changed',
+          workspaceId: input.workspaceId,
+          version: result.resultVersion,
+          operationId: result.operationId,
+        })
+      } catch (error) {
+        console.error('Could not publish committed workspace change hint', {
+          workspaceId: input.workspaceId,
+          operationId: result.operationId,
+          name: error instanceof Error ? error.name : 'UnknownError',
+        })
+      }
+    }
+    return result
   } catch (error) {
     if (!isUniqueConstraintError(error)) {
       throw error
