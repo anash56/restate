@@ -17,6 +17,7 @@ import {
   localDatabase,
   type ReStateDatabase,
   type SyncConflictRecord,
+  type OperationOutboxRecord,
 } from './persistence/database.js'
 import {
   createWorkspaceApiClient,
@@ -187,6 +188,7 @@ export function App({
   const [conflictDrafts, setConflictDrafts] = useState<Record<string, string>>({})
   const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(null)
   const [refreshingConflictId, setRefreshingConflictId] = useState<string | null>(null)
+  const [retryingOperationId, setRetryingOperationId] = useState<string | null>(null)
   const [userId, setUserId] = useState('')
   const [isSigningIn, setIsSigningIn] = useState(false)
   const [hasAccessToken, setHasAccessToken] = useState(Boolean(suppliedApi))
@@ -798,7 +800,43 @@ export function App({
     }
   }
 
+  async function retryFailedWorkspaceOperation(operation: OperationOutboxRecord): Promise<void> {
+    if (!isOnline || !hasAccessToken) {
+      setError('Connect to the API while online before retrying a failed operation.')
+      return
+    }
+    if (retryingOperationId !== null || resolvingConflictId !== null || refreshingConflictId !== null) {
+      return
+    }
+
+    setRetryingOperationId(operation.operationId)
+    setError('')
+    setNotice('')
+    try {
+      const result = await services.coordinator.retryFailedOperation(operation.operationId)
+      await services.store.getState().hydrate(operation.workspaceId)
+
+      if (result.status === 'complete') {
+        setNotice('The saved operation was recovered and synchronized.')
+      } else if (result.status === 'paused') {
+        setNotice('The operation was retried. Another workspace conflict needs your attention.')
+      } else if (result.status === 'retry-scheduled') {
+        setNotice('The operation remains saved locally. ReState scheduled another retry.')
+      } else if (result.status === 'failed') {
+        setError(`The operation is still blocked (${result.code}). Review the error before retrying again.`)
+      } else {
+        setNotice('Another synchronization run is active. The operation remains saved locally.')
+      }
+    } catch (retryError) {
+      setError(errorMessage(retryError))
+      await services.store.getState().hydrate(operation.workspaceId).catch(() => undefined)
+    } finally {
+      setRetryingOperationId(null)
+    }
+  }
+
   const unresolvedConflicts = conflicts.filter((conflict) => conflict.resolvedAt === null)
+  const failedOperations = outbox.filter((operation) => operation.deliveryStatus === 'failed')
   const hasPendingOperations = outbox.some(
     (operation) => operation.deliveryStatus !== 'acknowledged',
   )
@@ -816,7 +854,9 @@ export function App({
   }
   const statusLabel = unresolvedConflicts.length > 0
     ? 'Conflict'
-    : !isOnline
+    : failedOperations.length > 0
+      ? 'Action required'
+      : !isOnline
       ? 'Offline'
       : hasUnsavedDraft
         ? 'Unsaved edits'
@@ -945,6 +985,61 @@ export function App({
 
       {workspace ? (
         <>
+        {failedOperations.length > 0 && (
+          <section className="failure-panel" aria-labelledby="failed-operations-title" role="region">
+            <p className="eyebrow">Action required</p>
+            <h2 id="failed-operations-title">Some changes need your attention</h2>
+            <p>
+              These operations are still saved on this device, but synchronization stopped. Review
+              the error code and restore access or correct the underlying issue before retrying.
+            </p>
+            <ul className="failed-operation-list">
+              {failedOperations.map((operation) => {
+                const serverAlreadyAccepted = operation.acceptedResultVersion !== null &&
+                  operation.acceptedResultVersion !== undefined
+                return (
+                  <li key={operation.operationId}>
+                    <div className="failed-operation-heading">
+                      <strong>
+                        {serverAlreadyAccepted
+                          ? 'Server accepted this operation; local reconciliation is incomplete'
+                          : 'Operation was rejected or could not be completed'}
+                      </strong>
+                      <code>{operation.lastErrorCode ?? 'UNKNOWN_ERROR'}</code>
+                    </div>
+                    <p className="field-note">
+                      Operation {operation.operationId} Â· {operation.attemptCount} attempt(s)
+                    </p>
+                    {serverAlreadyAccepted ? (
+                      <p>
+                        The server already accepted this operation. ReState will fetch the canonical
+                        workspace state without submitting this operation again.
+                      </p>
+                    ) : (
+                      <p>
+                        Retrying reuses the same operation ID and saved changes. Fix the reported
+                        access, authentication, or request problem first.
+                      </p>
+                    )}
+                    <div className="editor-actions">
+                      <button
+                        type="button"
+                        disabled={!isOnline || !hasAccessToken || retryingOperationId !== null || syncStatus === 'syncing'}
+                        onClick={() => void retryFailedWorkspaceOperation(operation)}
+                      >
+                        {retryingOperationId === operation.operationId
+                          ? 'Recoveringâ€¦'
+                          : serverAlreadyAccepted
+                            ? 'Reconcile committed operation'
+                            : 'Retry failed operation'}
+                      </button>
+                    </div>
+                  </li>
+                )
+              })}
+            </ul>
+          </section>
+        )}
         <section className="workspace-panel" aria-labelledby="workspace-title">
           <div className="workspace-heading">
             <div>

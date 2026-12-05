@@ -24,6 +24,7 @@ import type {
   RemoteOperationOutcome,
   WorkspaceApiClient,
 } from './api/client.js'
+import { WorkspaceApiError } from './api/client.js'
 import App from './App.js'
 
 interface ApiFixture extends WorkspaceApiClient {
@@ -769,4 +770,75 @@ test('retries the same uncertain operation after an application reload when the 
     deliveryStatus: 'acknowledged',
     attemptCount: 2,
   })
+})
+
+test('shows a permanent sync failure and safely retries the same saved operation after access is restored', async () => {
+  await seedWorkspace(workspaceIdForCurrentTest)
+  const api = createApiFixture()
+  const originalSubmit = api.submitOperation.getMockImplementation()
+  if (!originalSubmit) {
+    throw new Error('The operation API fixture is missing its submit implementation')
+  }
+
+  let rejectFirstAttempt = true
+  api.submitOperation.mockImplementation(async (workspaceId, operation) => {
+    if (rejectFirstAttempt) {
+      rejectFirstAttempt = false
+      throw new WorkspaceApiError(403, 'FORBIDDEN', 'Workspace access is currently unavailable.', false)
+    }
+    return originalSubmit(workspaceId, operation)
+  })
+
+  await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
+  await waitFor(
+    () => container.querySelector('#workspace-state') !== null,
+    'Cached workspace did not hydrate',
+  )
+
+  await editState('Recover after permission restoration')
+  await saveLocalEdit()
+  expect(api.submitOperation).not.toHaveBeenCalled()
+
+  setOnline(true)
+  await act(async () => window.dispatchEvent(new Event('online')))
+  await waitFor(
+    async () =>
+      (await listWorkspaceOperations(database, workspaceIdForCurrentTest)).some(
+        (operation) => operation.deliveryStatus === 'failed',
+      ),
+    'Permanent API failure was not retained in the local outbox',
+  )
+
+  const failed = await listWorkspaceOperations(database, workspaceIdForCurrentTest)
+  expect(failed).toHaveLength(1)
+  const failedOperation = failed[0]
+  if (!failedOperation) {
+    throw new Error('Failed operation was not persisted')
+  }
+  expect(failedOperation).toMatchObject({ deliveryStatus: 'failed', lastErrorCode: 'FORBIDDEN' })
+  expect(container.textContent).toContain('Action required')
+  expect(container.textContent).toContain('FORBIDDEN')
+  expect(findButton('Retry failed operation').disabled).toBe(false)
+  expect(api.submitOperation).toHaveBeenCalledTimes(1)
+
+  // Simulate the user restoring workspace access before selecting Retry.
+  await act(async () => {
+    findButton('Retry failed operation').click()
+  })
+  await waitFor(
+    async () => {
+      const current = await database.operationOutbox.get(failedOperation.operationId)
+      return current?.deliveryStatus === 'acknowledged'
+    },
+    'The failed operation did not recover after access was restored',
+  )
+
+  expect(api.submitOperation).toHaveBeenCalledTimes(2)
+  expect(api.submitOperation.mock.calls[1]?.[1]).toEqual(api.submitOperation.mock.calls[0]?.[1])
+  expect(api.server.version).toBe(2)
+  expect(api.server.state).toEqual({
+    draft: { title: 'Recover after permission restoration', summary: 'Initial summary' },
+  })
+  expect(container.textContent).toContain('The saved operation was recovered and synchronized.')
+  expect(container.querySelector('.failure-panel')).toBeNull()
 })

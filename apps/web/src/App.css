@@ -213,3 +213,75 @@ textarea { min-height: 190px; resize: vertical; font-family: ui-monospace, SFMon
   cursor: not-allowed;
   opacity: .55;
 }
+
+/* Phase 5: persisted operation failure and recovery actions */
+.sync-status--action-required {
+  border-color: #f0c69b;
+  background: #fff5e9;
+  color: #92500d;
+}
+.failure-panel {
+  margin-top: 22px;
+  padding: 24px 26px;
+  border: 1px solid #efc99f;
+  border-left: 4px solid #c97824;
+  border-radius: var(--rs-radius);
+  background: #fffdfa;
+  box-shadow: var(--rs-shadow);
+}
+.failure-panel h2 {
+  margin: 0;
+  color: #653b12;
+  font-size: 1.25rem;
+  font-weight: 750;
+  letter-spacing: -.03em;
+}
+.failure-panel > p:not(.eyebrow) {
+  max-width: 760px;
+  margin: 10px 0 0;
+  color: #795b3b;
+  line-height: 1.65;
+}
+.failed-operation-list {
+  display: grid;
+  gap: 12px;
+  margin: 18px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.failed-operation-list li {
+  padding: 16px;
+  border: 1px solid #f0ddc6;
+  border-radius: 12px;
+  background: #ffffff;
+}
+.failed-operation-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  color: #49351f;
+}
+.failed-operation-heading code {
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: #fff2df;
+  color: #8a4c10;
+  font-size: .78rem;
+  overflow-wrap: anywhere;
+}
+.failed-operation-list li > p:not(.field-note) {
+  margin: 10px 0 0;
+  color: #6e604f;
+  font-size: .86rem;
+  line-height: 1.6;
+}
+.failed-operation-list .editor-actions {
+  justify-content: flex-start;
+}
+
+@media (max-width: 760px) {
+  .failure-panel { padding: 20px; }
+  .failed-operation-heading { align-items: flex-start; flex-direction: column; }
+}
