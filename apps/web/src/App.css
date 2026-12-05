@@ -187,3 +187,29 @@ textarea { min-height: 190px; resize: vertical; font-family: ui-monospace, SFMon
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
+/* Phase 2: explicit conflict-resolution editor */
+.conflict-resolution-editor {
+  width: 100%;
+  min-height: 260px;
+  margin-top: 8px;
+  padding: 14px;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  background: #ffffff;
+  color: #14213d;
+  font: 0.84rem/1.6 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  resize: vertical;
+  tab-size: 2;
+}
+.conflict-resolution-editor:focus-visible {
+  outline: 3px solid rgba(36, 87, 214, .2);
+  border-color: #2457d6;
+}
+.conflict-resolution-actions {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.conflict-resolution-actions button:disabled {
+  cursor: not-allowed;
+  opacity: .55;
+}

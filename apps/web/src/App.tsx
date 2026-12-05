@@ -16,6 +16,7 @@ import {
   listCachedYjsDocuments,
   localDatabase,
   type ReStateDatabase,
+  type SyncConflictRecord,
 } from './persistence/database.js'
 import {
   createWorkspaceApiClient,
@@ -159,9 +160,11 @@ export function App({
         baseUrl: getApiBaseUrl(),
         getAccessToken: async () => accessTokenRef.current || null,
       })
+    const coordinator = new WorkspaceSyncCoordinator(database, api)
     return {
       api,
-      store: createWorkspaceStore(database, new WorkspaceSyncCoordinator(database, api)),
+      coordinator,
+      store: createWorkspaceStore(database, coordinator),
     }
   })
   const workspace = useStore(services.store, (state) => state.workspace)
@@ -181,6 +184,8 @@ export function App({
   const [yjsTextDraft, setYjsTextDraft] = useState('')
   const [isYjsSaving, setIsYjsSaving] = useState(false)
   const [yjsPersistenceError, setYjsPersistenceError] = useState('')
+  const [conflictDrafts, setConflictDrafts] = useState<Record<string, string>>({})
+  const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(null)
   const [userId, setUserId] = useState('')
   const [isSigningIn, setIsSigningIn] = useState(false)
   const [hasAccessToken, setHasAccessToken] = useState(Boolean(suppliedApi))
@@ -708,6 +713,62 @@ export function App({
     }
   }
 
+  async function resolveWorkspaceConflict(conflict: SyncConflictRecord): Promise<void> {
+    if (!isOnline || !hasAccessToken) {
+      setError('Connect to the API while online before resolving a workspace conflict.')
+      return
+    }
+    if (!conflict.serverState) {
+      setError('The current server candidate is not available yet. Synchronize and try again.')
+      return
+    }
+
+    const draft = conflictDrafts[conflict.operationId] ??
+      JSON.stringify(conflict.localState, null, 2)
+    let proposedState: JsonObject
+    try {
+      proposedState = WorkspaceStateSchema.parse(JSON.parse(draft))
+    } catch (validationError) {
+      setError(`The merged workspace JSON is invalid: ${errorMessage(validationError)}`)
+      return
+    }
+
+    const changes = diffWorkspaceState(conflict.serverState, proposedState)
+    if (changes.length === 0) {
+      setError('The merged JSON is identical to the server candidate. Make at least one change before submitting a resolution.')
+      return
+    }
+
+    setResolvingConflictId(conflict.operationId)
+    setError('')
+    setNotice('')
+    try {
+      const result = await services.coordinator.resolveConflict(conflict.operationId, changes)
+      await services.store.getState().hydrate(conflict.workspaceId)
+      setConflictDrafts((current) => {
+        const next = { ...current }
+        delete next[conflict.operationId]
+        return next
+      })
+
+      if (result.status === 'complete') {
+        setNotice('Conflict resolved. The merged workspace is synchronized.')
+      } else if (result.status === 'paused') {
+        setNotice('Your resolution was saved, but another conflict needs attention.')
+      } else if (result.status === 'retry-scheduled') {
+        setNotice('Your resolution was saved locally. Synchronization will retry automatically.')
+      } else if (result.status === 'failed') {
+        setError(`The resolution is saved locally, but synchronization stopped (${result.code}).`)
+      } else {
+        setNotice('Your resolution was saved locally. Synchronization will continue when the workspace is available.')
+      }
+    } catch (resolutionError) {
+      setError(errorMessage(resolutionError))
+    } finally {
+      setResolvingConflictId(null)
+    }
+  }
+
   const unresolvedConflicts = conflicts.filter((conflict) => conflict.resolvedAt === null)
   const hasPendingOperations = outbox.some(
     (operation) => operation.deliveryStatus !== 'acknowledged',
@@ -1014,13 +1075,14 @@ export function App({
           className="conflict-panel"
           key={conflict.operationId}
           aria-labelledby={`conflict-${conflict.operationId}`}
-          role="alert"
+          role="region"
         >
           <p className="eyebrow">Synchronization paused</p>
-          <h2 id={`conflict-${conflict.operationId}`}>Conflict needs your attention</h2>
+          <h2 id={`conflict-${conflict.operationId}`}>Review and resolve this conflict</h2>
           <p>
-            Neither version was selected or overwritten. Resolve these changes explicitly before
-            continuing synchronization.
+            ReState kept both candidates. Edit the merged JSON below, then submit it as a new
+            operation based on the server version. Your original operation is not silently
+            overwritten.
           </p>
           <h3>Conflicting paths</h3>
           <ul>
@@ -1029,12 +1091,54 @@ export function App({
           <div className="candidate-grid">
             <div>
               <h3>Server candidate (v{conflict.serverVersion})</h3>
-              <pre>{JSON.stringify(conflict.serverState, null, 2)}</pre>
+              {conflict.serverState ? (
+                <pre>{JSON.stringify(conflict.serverState, null, 2)}</pre>
+              ) : (
+                <p className="field-note">Waiting for the current server candidateâ€¦</p>
+              )}
             </div>
             <div>
               <h3>Local candidate</h3>
               <pre>{JSON.stringify(conflict.localState, null, 2)}</pre>
             </div>
+          </div>
+          <label className="state-label" htmlFor={`conflict-resolution-${conflict.operationId}`}>
+            Merged workspace state (JSON)
+          </label>
+          <textarea
+            id={`conflict-resolution-${conflict.operationId}`}
+            className="conflict-resolution-editor"
+            value={conflictDrafts[conflict.operationId] ?? JSON.stringify(conflict.localState, null, 2)}
+            onChange={(event) => setConflictDrafts((current) => ({
+              ...current,
+              [conflict.operationId]: event.target.value,
+            }))}
+            spellCheck={false}
+            rows={12}
+          />
+          <p className="field-note">
+            Start with the local candidate, keep the server changes you need, and edit overlapping
+            fields to the final values you intend to retain.
+          </p>
+          <div className="editor-actions conflict-resolution-actions">
+            <button
+              type="button"
+              disabled={!isOnline || !hasAccessToken || !conflict.serverState || resolvingConflictId !== null}
+              onClick={() => void resolveWorkspaceConflict(conflict)}
+            >
+              {resolvingConflictId === conflict.operationId ? 'Resolvingâ€¦' : 'Save merged version and resume sync'}
+            </button>
+            <button
+              type="button"
+              className="button-secondary"
+              disabled={resolvingConflictId !== null}
+              onClick={() => setConflictDrafts((current) => ({
+                ...current,
+                [conflict.operationId]: JSON.stringify(conflict.localState, null, 2),
+              }))}
+            >
+              Reset to local version
+            </button>
           </div>
         </section>
       ))}
