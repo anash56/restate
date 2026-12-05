@@ -1,12 +1,21 @@
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { randomUUID } from 'node:crypto'
-import type { JsonChange, JsonObject } from '@restate/contracts'
+import * as Y from 'yjs'
+import type {
+  JsonChange,
+  JsonObject,
+  WorkspaceMetadata,
+  YjsDocumentMetadata,
+  YjsSyncResponse,
+  YjsUpdateReceipt,
+} from '@restate/contracts'
 import {
   applyWorkspaceChanges,
   cacheWorkspace,
   getCachedWorkspace,
   listWorkspaceOperations,
+  listYjsUpdates,
   ReStateDatabase,
   type CachedWorkspaceInput,
 } from './persistence/database.js'
@@ -19,10 +28,26 @@ import App from './App.js'
 
 interface ApiFixture extends WorkspaceApiClient {
   server: { state: JsonObject; version: number }
+  getIdentity: jest.Mock<Promise<{ userId: string }>, []>
+  listWorkspaces: jest.Mock<Promise<WorkspaceMetadata[]>, []>
+  createWorkspace: jest.Mock<
+    Promise<{ id: string; name: string; version: number; state: JsonObject; updatedAt: number }>,
+    [string, JsonObject?]
+  >
   getWorkspaceState: jest.Mock<Promise<CanonicalWorkspace>, [string]>
   submitOperation: jest.Mock<
     Promise<RemoteOperationOutcome>,
     [string, { operationId: string; baseVersion: number; changes: JsonChange[] }]
+  >
+  listYjsDocuments: jest.Mock<Promise<YjsDocumentMetadata[]>, [string]>
+  createYjsDocument: jest.Mock<Promise<YjsDocumentMetadata>, [string, string]>
+  synchronizeYjsDocument: jest.Mock<
+    Promise<YjsSyncResponse>,
+    [string, string, string]
+  >
+  submitYjsUpdate: jest.Mock<
+    Promise<YjsUpdateReceipt>,
+    [string, string, string, Uint8Array]
   >
 }
 
@@ -44,6 +69,13 @@ function setOnline(online: boolean): void {
 
 function createApiFixture(state: JsonObject = initialState): ApiFixture {
   const server = { state, version: 1 }
+  const workspaces: WorkspaceMetadata[] = []
+  const yjsDocuments = new Map<string, {
+    metadata: YjsDocumentMetadata
+    document: Y.Doc
+    sequence: number
+    receipts: Map<string, number>
+  }>()
   const getWorkspaceState = jest.fn(async (id: string): Promise<CanonicalWorkspace> => ({
     workspaceId: id,
     version: server.version,
@@ -66,7 +98,116 @@ function createApiFixture(state: JsonObject = initialState): ApiFixture {
       }
     },
   )
-  return { server, getWorkspaceState, submitOperation }
+  const getIdentity = jest.fn(async (): Promise<{ userId: string }> => ({ userId: 'test-user' }))
+  const listWorkspaces = jest.fn(async (): Promise<WorkspaceMetadata[]> => workspaces)
+  const createWorkspace = jest.fn(async (name: string, initialState: JsonObject = {}) => ({
+    id: randomUUID(),
+    name,
+    version: 1,
+    state: initialState,
+    updatedAt: Date.now(),
+  }))
+  createWorkspace.mockImplementation(async (name, initialState = {}) => {
+    const workspace = {
+      id: randomUUID(),
+      name,
+      version: 1,
+      state: initialState,
+      updatedAt: Date.now(),
+    }
+    workspaces.push({
+      id: workspace.id,
+      name: workspace.name,
+      role: 'owner',
+      version: workspace.version,
+      updatedAt: new Date(workspace.updatedAt).toISOString(),
+    })
+    server.state = workspace.state
+    server.version = workspace.version
+    return workspace
+  })
+  const listYjsDocuments = jest.fn(async (workspaceId: string) =>
+    [...yjsDocuments.values()]
+      .filter(({ metadata }) => metadata.workspaceId === workspaceId)
+      .map(({ metadata, sequence }) => ({ ...metadata, latestSequence: sequence })),
+  )
+  const createYjsDocument = jest.fn(async (workspaceId: string, name: string) => {
+    const metadata: YjsDocumentMetadata = {
+      id: randomUUID(),
+      workspaceId,
+      name,
+      latestSequence: 0,
+      latestSnapshotSequence: 0,
+    }
+    yjsDocuments.set(metadata.id, {
+      metadata,
+      document: new Y.Doc(),
+      sequence: 0,
+      receipts: new Map(),
+    })
+    return metadata
+  })
+  const synchronizeYjsDocument = jest.fn(
+    async (_workspaceId: string, documentId: string, stateVector: string) => {
+      const current = yjsDocuments.get(documentId)
+      if (!current) {
+        throw new Error('Document not found')
+      }
+      const stateVectorBytes = Uint8Array.from(atob(stateVector), (character) =>
+        character.charCodeAt(0),
+      )
+      const update = Y.encodeStateAsUpdate(current.document, stateVectorBytes)
+      return {
+        documentId,
+        sequence: current.sequence,
+        stateVector: bytesToBase64(Y.encodeStateVector(current.document)),
+        update: bytesToBase64(update),
+      }
+    },
+  )
+  const submitYjsUpdate = jest.fn(async (
+    _workspaceId: string,
+    documentId: string,
+    clientUpdateId: string,
+    update: Uint8Array,
+  ) => ({
+    ...(function () {
+      const current = yjsDocuments.get(documentId)
+      if (!current) {
+        throw new Error('Document not found')
+      }
+      let sequence = current.receipts.get(clientUpdateId)
+      const replayed = sequence !== undefined
+      if (sequence === undefined) {
+        Y.applyUpdate(current.document, update)
+        sequence = ++current.sequence
+        current.receipts.set(clientUpdateId, sequence)
+      }
+      return { sequence, replayed }
+    })(),
+    documentId,
+    clientUpdateId,
+  }))
+  return {
+    server,
+    getIdentity,
+    listWorkspaces,
+    createWorkspace,
+    getWorkspaceState,
+    submitOperation,
+    listYjsDocuments,
+    createYjsDocument,
+    synchronizeYjsDocument,
+    submitYjsUpdate,
+  }
+}
+
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+  }
+  return btoa(binary)
 }
 
 async function seedWorkspace(
@@ -132,6 +273,13 @@ async function setInputValue(
   })
 }
 
+async function submitForm(form: HTMLFormElement): Promise<void> {
+  await act(async () => {
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+}
+
 async function editState(title: string): Promise<void> {
   const textarea = container.querySelector<HTMLTextAreaElement>('#workspace-state')
   if (!textarea) {
@@ -192,6 +340,76 @@ test('hydrates cached workspace and starts synchronization when online', async (
     'Initial title',
   )
   expect(api.getWorkspaceState).toHaveBeenCalled()
+})
+
+test('creates a workspace from the authenticated workspace directory', async () => {
+  setOnline(true)
+  const api = createApiFixture()
+  await renderApp({ api })
+  const nameInput = container.querySelector<HTMLInputElement>('#workspace-name')
+  const form = nameInput?.closest('form')
+  if (!nameInput || !form) {
+    throw new Error('Workspace creation form was not rendered')
+  }
+  await setInputValue(nameInput, 'Hackathon workspace')
+  await submitForm(form)
+  await waitFor(
+    () => container.querySelector('#workspace-state') !== null,
+    'Created workspace did not open',
+  )
+  expect(container.textContent).toContain('Hackathon workspace')
+  expect(api.createWorkspace).toHaveBeenCalledWith('Hackathon workspace', {})
+})
+
+test('persists collaborative text offline and restores it after an application reload', async () => {
+  setOnline(true)
+  const api = createApiFixture()
+  await seedWorkspace(workspaceIdForCurrentTest)
+  await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
+  const documentNameInput = container.querySelector<HTMLInputElement>('#document-name')
+  const createForm = documentNameInput?.closest('form')
+  if (!documentNameInput || !createForm) {
+    throw new Error('Collaborative document creation form was not rendered')
+  }
+  await setInputValue(documentNameInput, 'Offline notes')
+  await submitForm(createForm)
+  await waitFor(
+    () => container.querySelector('#collaborative-document') !== null,
+    'Collaborative document editor did not open',
+  )
+
+  await act(async () => {
+    setOnline(false)
+    window.dispatchEvent(new Event('offline'))
+  })
+  const editor = container.querySelector<HTMLTextAreaElement>('#collaborative-document')
+  if (!editor) {
+    throw new Error('Collaborative document editor was not rendered')
+  }
+  await setInputValue(editor, 'Recovered after reload')
+  const documentId = api.createYjsDocument.mock.results[0]?.value
+  const createdDocument = await documentId
+  if (!createdDocument) {
+    throw new Error('The collaborative document was not created')
+  }
+  await waitFor(
+    async () => (await listYjsUpdates(database, createdDocument.id)).length === 1,
+    'Offline Yjs update was not persisted',
+  )
+
+  await act(async () => {
+    root.unmount()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
+  await waitFor(
+    () => container.querySelector('#collaborative-document') !== null,
+    'Last collaborative document did not reopen from local metadata',
+  )
+  expect(
+    container.querySelector<HTMLTextAreaElement>('#collaborative-document')?.value,
+  ).toBe('Recovered after reload')
+  expect(await listYjsUpdates(database, createdDocument.id)).toHaveLength(1)
 })
 
 test('shows syncing until the startup reconciliation completes', async () => {

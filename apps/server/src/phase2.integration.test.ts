@@ -16,7 +16,7 @@ import {
 import {
   createWorkspaceApiClient,
   WorkspaceApiError,
-  type WorkspaceApiClient,
+  type WorkspaceSyncApiClient,
 } from '../../web/src/api/client.js'
 import { WorkspaceSyncCoordinator } from '../../web/src/sync/coordinator.js'
 import { createApp } from './app.js'
@@ -1060,7 +1060,7 @@ describe('Phase 2 authenticated API and PostgreSQL transactions', () => {
       { op: 'set', path: '/draft/title', value: 'Rejected' },
     ])
     let postAttempts = 0
-    const api: WorkspaceApiClient = {
+    const api: WorkspaceSyncApiClient = {
       async getWorkspaceState(workspaceId) {
         return {
           workspaceId,

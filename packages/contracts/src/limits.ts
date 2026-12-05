@@ -6,6 +6,7 @@ export const LIMITS = {
   maxJsonPointerSegments: 64,
   maxYjsUpdateBytes: 262_144,
   maxYjsStateVectorBytes: 65_536,
+  maxYjsSyncResponseBytes: 1_048_576,
   maxExportBytes: 10_485_760,
   maxOutboxErrorLength: 2_048,
   workspaceNameLength: 120,

@@ -7,6 +7,8 @@ import {
   listYjsUpdates,
   persistWorkspaceAndOperation,
   persistYjsUpdate,
+  persistYjsSnapshotAndPruneAcknowledged,
+  getYjsDocumentSnapshot,
   ReStateDatabase,
   updateOperationDelivery,
   acknowledgeYjsUpdate,
@@ -115,6 +117,41 @@ describe('Dexie persistence repositories', () => {
       deliveryStatus: 'acknowledged',
       serverSequence: 14,
     })
+  })
+
+  test('atomically stores a reconciled Yjs snapshot and prunes only acknowledged updates', async () => {
+    const documentId = randomUUID()
+    const acknowledged = await persistYjsUpdate(
+      database,
+      documentId,
+      randomUUID(),
+      new Uint8Array([1, 2]),
+      300,
+    )
+    const pending = await persistYjsUpdate(
+      database,
+      documentId,
+      randomUUID(),
+      new Uint8Array([3, 4]),
+      301,
+    )
+    await acknowledgeYjsUpdate(database, documentId, acknowledged.clientUpdateId, 4)
+    await persistYjsSnapshotAndPruneAcknowledged(
+      database,
+      documentId,
+      new Uint8Array([5, 6, 7]),
+      4,
+      302,
+    )
+    database.close()
+
+    database = new ReStateDatabase(databaseName)
+    const snapshot = await getYjsDocumentSnapshot(database, documentId)
+    expect(snapshot).toMatchObject({ serverSequence: 4, updatedAt: 302 })
+    expect(Array.from(snapshot?.stateBytes ?? [])).toEqual([5, 6, 7])
+    await expect(listYjsUpdates(database, documentId)).resolves.toMatchObject([
+      { clientUpdateId: pending.clientUpdateId, deliveryStatus: 'queued' },
+    ])
   })
 
   test('rolls back cached state and outbox when persistence fails', async () => {

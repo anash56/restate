@@ -1,7 +1,7 @@
 # ReState — Distributed Workspace Recovery & Synchronization Platform
 
 **Hackathon track:** SNH-WD-01 — StateSync Web  
-**Status:** Target architecture. Phases 1-5 are implemented in the repository; later-phase components remain proposed unless explicitly identified as implemented.
+**Status:** Target architecture. Phases 1-7 are implemented in the repository. Production hosting and provider-specific deployment configuration have not been performed; implementation and verification status must not be interpreted as a production-readiness claim.
 **Architecture style:** Modular monolith, with API, outbox dispatcher/reconciler, and BullMQ worker processes deployed as separate processes from the same logically organized backend.
 
 ## 1. Executive summary
@@ -1029,16 +1029,16 @@ All technologies in the agreed stack remain part of the target architecture. The
 
 ### Phase 6 — Yjs local persistence and server synchronization
 
-- Add Dexie-backed Yjs persistence, stable client update IDs, document authorization, server receipts, per-document row locking/sequences, state-vector sync, and Yjs change hints.
+- **Implemented:** Dexie-backed Yjs local updates and snapshots, stable client update IDs, authorized document APIs, durable server receipts, per-document row locking/sequences, state-vector reconciliation, and metadata-only Yjs change hints.
 
-**Acceptance:** Two clients edit concurrently and converge; one edits offline, reloads, reconnects, and converges; duplicate update retries return the same sequence; altered duplicate ID is rejected; race document update/state-vector requests with membership revocation and verify the lock-order rule.
+**Verification:** PostgreSQL integration tests exercise duplicate update retries and altered-ID rejection, independent edits and state-vector reconciliation, role enforcement, offline reload/reconnect, malformed updates, and authorization serialization.
 
 ### Phase 7 — Yjs snapshot jobs, safe pruning, deployment, and end-to-end verification
 
-- Add outbox-triggered fixed-sequence Yjs snapshot jobs, snapshot generation fencing, state-vector persistence, and safe bounded pruning.
-- Deploy Vercel, Render API/dispatcher/workers, managed PostgreSQL and Redis; document environment configuration, monitoring, and retention.
+- **Implemented:** Outbox-triggered fixed-sequence Yjs snapshot jobs, snapshot generation and worker lease fencing, state-vector persistence, and bounded pruning of only updates covered by the committed snapshot. Environment examples and deployment guidance are documented.
+- **Not performed:** Deploying to Vercel, a backend host, or managed PostgreSQL/Redis. Production secrets, OIDC provider registration, S3-compatible export storage, and host configuration must be supplied by an operator.
 
-**Acceptance:** Snapshot while new updates arrive; verify only updates through the committed snapshot boundary are pruned; race two snapshot jobs; test stale `snapshot_generation` rejection and recovery after worker/Redis loss. Run a two-device end-to-end suite and report measured—not assumed—performance.
+**Verification:** PostgreSQL integration tests cover snapshot generation, state reconstruction, bounded pruning, durable receipts, and stale-generation behavior. Full verification results are reported with the implementation task; no production deployment or production-scale performance result is implied.
 
 ### Hackathon feasibility
 

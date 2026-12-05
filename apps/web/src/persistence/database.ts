@@ -1,12 +1,14 @@
 import Dexie, { type Table } from 'dexie'
 import {
   DocumentIdSchema,
+  LIMITS,
   JsonChangeSchema,
   LocalOperationIntentSchema,
   OperationIdSchema,
   WorkspaceCreationSchema,
   WorkspaceIdSchema,
   WorkspaceStateSchema,
+  YjsDocumentMetadataSchema,
   YjsUpdateBytesSchema,
   parseJsonPointer,
   validateJsonPointerAgainstValue,
@@ -14,6 +16,7 @@ import {
   type JsonChange,
   type JsonObject,
   type JsonValue,
+  type YjsDocumentMetadata,
 } from '@restate/contracts'
 
 export interface WorkspaceCacheRecord {
@@ -86,6 +89,13 @@ export interface YjsUpdateRecord {
 interface YjsDocumentCursor {
   documentId: string
   nextLocalSequence: number
+}
+
+export interface YjsDocumentSnapshotRecord {
+  documentId: string
+  stateBytes: Uint8Array
+  serverSequence: number
+  updatedAt: number
 }
 
 export interface WorkspaceOperationInput {
@@ -195,6 +205,8 @@ export class ReStateDatabase extends Dexie {
   operationOutbox!: Table<OperationOutboxRecord, string>
   yjsUpdates!: Table<YjsUpdateRecord, [string, string]>
   yjsDocumentCursors!: Table<YjsDocumentCursor, string>
+  yjsDocuments!: Table<YjsDocumentMetadata, string>
+  yjsDocumentSnapshots!: Table<YjsDocumentSnapshotRecord, string>
   syncConflicts!: Table<SyncConflictRecord, string>
   syncLeases!: Table<WorkspaceSyncLease, string>
 
@@ -216,6 +228,18 @@ export class ReStateDatabase extends Dexie {
       yjsUpdates:
         '&[documentId+clientUpdateId], documentId, [documentId+localSequence], [documentId+createdAt], deliveryStatus',
       yjsDocumentCursors: '&documentId',
+      syncConflicts: '&operationId, workspaceId, createdAt, resolvedAt',
+      syncLeases: '&workspaceId, expiresAt',
+    })
+    this.version(3).stores({
+      workspaces: '&id, updatedAt',
+      operationOutbox:
+        '&operationId, workspaceId, [workspaceId+sequence], [workspaceId+deliveryStatus], createdAt, deliveryStatus',
+      yjsUpdates:
+        '&[documentId+clientUpdateId], documentId, [documentId+localSequence], [documentId+createdAt], deliveryStatus',
+      yjsDocumentCursors: '&documentId',
+      yjsDocuments: '&id, workspaceId, name',
+      yjsDocumentSnapshots: '&documentId, serverSequence, updatedAt',
       syncConflicts: '&operationId, workspaceId, createdAt, resolvedAt',
       syncLeases: '&workspaceId, expiresAt',
     })
@@ -545,4 +569,73 @@ export async function listYjsUpdates(
     .where('[documentId+localSequence]')
     .between([id, Dexie.minKey], [id, Dexie.maxKey])
     .toArray()
+}
+
+export async function cacheYjsDocuments(
+  database: ReStateDatabase,
+  documents: readonly YjsDocumentMetadata[],
+): Promise<void> {
+  const parsed = documents.map((document) => YjsDocumentMetadataSchema.parse(document))
+  if (parsed.length > 0) {
+    await database.yjsDocuments.bulkPut(parsed)
+  }
+}
+
+export async function listCachedYjsDocuments(
+  database: ReStateDatabase,
+  workspaceId: string,
+): Promise<YjsDocumentMetadata[]> {
+  const id = WorkspaceIdSchema.parse(workspaceId)
+  return database.yjsDocuments.where('workspaceId').equals(id).sortBy('name')
+}
+
+export async function getYjsDocumentSnapshot(
+  database: ReStateDatabase,
+  documentId: string,
+): Promise<YjsDocumentSnapshotRecord | undefined> {
+  const id = DocumentIdSchema.parse(documentId)
+  return database.yjsDocumentSnapshots.get(id)
+}
+
+export async function persistYjsSnapshotAndPruneAcknowledged(
+  database: ReStateDatabase,
+  documentId: string,
+  stateBytes: Uint8Array,
+  serverSequence: number,
+  updatedAt = Date.now(),
+): Promise<void> {
+  const id = DocumentIdSchema.parse(documentId)
+  if (
+    !(stateBytes instanceof Uint8Array) ||
+    stateBytes.byteLength > LIMITS.maxYjsSyncResponseBytes
+  ) {
+    throw new TypeError('Local Yjs snapshot exceeds the synchronization size limit')
+  }
+  if (!Number.isSafeInteger(serverSequence) || serverSequence < 0) {
+    throw new TypeError('Server Yjs sequence must be a non-negative safe integer')
+  }
+  if (!Number.isSafeInteger(updatedAt) || updatedAt < 0) {
+    throw new TypeError('Yjs snapshot timestamp must be a non-negative safe integer')
+  }
+
+  await database.transaction('rw', database.yjsDocumentSnapshots, database.yjsUpdates, async () => {
+    await database.yjsDocumentSnapshots.put({
+      documentId: id,
+      stateBytes: new Uint8Array(stateBytes),
+      serverSequence,
+      updatedAt,
+    })
+    const records = await listYjsUpdates(database, id)
+    const acknowledgedKeys = records
+      .filter(
+        (record) =>
+          record.deliveryStatus === 'acknowledged' &&
+          record.serverSequence !== null &&
+          record.serverSequence <= serverSequence,
+      )
+      .map((record) => [id, record.clientUpdateId] as [string, string])
+    if (acknowledgedKeys.length > 0) {
+      await database.yjsUpdates.bulkDelete(acknowledgedKeys)
+    }
+  })
 }

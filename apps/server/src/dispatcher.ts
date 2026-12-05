@@ -1,6 +1,7 @@
 import { prisma } from './db/prisma.js'
 import { queueRuntimeConfigFromEnvironment } from './queues/config.js'
 import { createExportQueue } from './queues/export-queue.js'
+import { createYjsSnapshotQueue } from './queues/yjs-snapshot-queue.js'
 import { createRedisConnection } from './queues/redis.js'
 import { cleanupOrphanedExportArtifacts } from './services/export-artifact-cleanup.js'
 import { createExportArtifactStore } from './services/export-storage.js'
@@ -8,6 +9,7 @@ import {
   OutboxDispatcher,
   outboxDispatcherOptionsFromEnvironment,
 } from './services/outbox-dispatcher.js'
+import { YjsSnapshotOutboxDispatcher } from './services/yjs-snapshot-dispatcher.js'
 
 const config = queueRuntimeConfigFromEnvironment()
 const pollMs = positiveInteger(process.env.OUTBOX_POLL_INTERVAL_MS, 1_000)
@@ -20,7 +22,13 @@ const workerLeaseMs = positiveInteger(process.env.EXPORT_WORKER_LEASE_MS, 60_000
 const artifactStore = createExportArtifactStore()
 const redis = createRedisConnection(config)
 const queue = createExportQueue(redis, config)
+const yjsSnapshotQueue = createYjsSnapshotQueue(redis, config)
 const dispatcher = new OutboxDispatcher(prisma, queue, outboxDispatcherOptionsFromEnvironment())
+const yjsSnapshotDispatcher = new YjsSnapshotOutboxDispatcher(
+  prisma,
+  yjsSnapshotQueue,
+  outboxDispatcherOptionsFromEnvironment(),
+)
 let stopping = false
 let cleanupInFlight: Promise<void> | undefined
 let signalShutdown: () => void = () => undefined
@@ -30,6 +38,9 @@ const shutdownRequested = new Promise<void>((resolve) => {
 
 queue.on('error', (error: Error) => {
   console.error('BullMQ queue error', { name: error.name })
+})
+yjsSnapshotQueue.on('error', (error: Error) => {
+  console.error('BullMQ Yjs snapshot queue error', { name: error.name })
 })
 
 process.once('SIGINT', () => {
@@ -77,9 +88,19 @@ try {
   }
   while (!stopping) {
     try {
-      const result = await dispatcher.dispatchBatch()
-      if (result.claimed || result.recovered || result.failed) {
-        console.log('Outbox dispatch cycle finished', result)
+      const [exports, yjsSnapshots] = await Promise.all([
+        dispatcher.dispatchBatch(),
+        yjsSnapshotDispatcher.dispatchBatch(),
+      ])
+      if (
+        exports.claimed ||
+        exports.recovered ||
+        exports.failed ||
+        yjsSnapshots.claimed ||
+        yjsSnapshots.recovered ||
+        yjsSnapshots.failed
+      ) {
+        console.log('Outbox dispatch cycle finished', { exports, yjsSnapshots })
       }
     } catch (error) {
       console.error('Outbox dispatch cycle failed', {
@@ -93,6 +114,7 @@ try {
 } finally {
   clearInterval(cleanupTimer)
   await cleanupInFlight
+  await closeResource('Yjs snapshot queue', () => yjsSnapshotQueue.close())
   await closeResource('queue', () => queue.close())
   await closeResource('artifact store', () => artifactStore.close?.() ?? Promise.resolve())
   await closeResource('Redis', () => redis.quit())

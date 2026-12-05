@@ -2,7 +2,9 @@ import { Prisma, type PrismaClient } from '@prisma/client'
 import {
   WorkspaceAccessRevokedEventSchema,
   WorkspaceChangedEventSchema,
+  YjsChangedEventSchema,
   type WorkspaceChangedEvent,
+  type YjsChangedEvent,
 } from '@restate/contracts'
 import type { WorkspaceSocketServer } from './workspace-gateway.js'
 import {
@@ -25,6 +27,7 @@ function logRealtimeError(message: string, error: unknown, workspaceId: string):
 
 export interface WorkspaceRealtimeService {
   publishWorkspaceChanged(event: WorkspaceChangedEvent): Promise<void>
+  publishYjsChanged(event: YjsChangedEvent): Promise<void>
   revokeWorkspaceMember(workspaceId: string, subject: string): Promise<void>
 }
 
@@ -93,6 +96,52 @@ export async function emitWorkspaceChangedLocally(
   }
 }
 
+export async function emitYjsChangedLocally(
+  io: WorkspaceSocketServer,
+  prisma: PrismaClient,
+  event: unknown,
+): Promise<void> {
+  const parsed = YjsChangedEventSchema.safeParse(event)
+  if (!parsed.success) {
+    logRealtimeError('Rejected malformed internal Yjs change hint', parsed.error, 'unknown')
+    return
+  }
+
+  try {
+    await prisma.$transaction(
+      async (transaction) => {
+        const workspaces = await transaction.$queryRaw<Array<{ id: string }>>`
+          SELECT "id" FROM "workspaces"
+          WHERE "id" = ${parsed.data.workspaceId}::uuid
+          FOR SHARE
+        `
+        if (workspaces.length === 0) {
+          return
+        }
+
+        const members = await transaction.$queryRaw<Array<{ userId: string }>>`
+          SELECT "user_id" AS "userId"
+          FROM "workspace_members"
+          WHERE "workspace_id" = ${parsed.data.workspaceId}::uuid
+          ORDER BY "user_id"
+          FOR SHARE
+        `
+        if (members.length === 0) {
+          return
+        }
+
+        const authorizedRooms = members.map(({ userId }) =>
+          workspaceMemberRoom(parsed.data.workspaceId, userId),
+        )
+        io.local.to(authorizedRooms).emit('yjs:changed', parsed.data)
+      },
+      { maxWait: 5_000, timeout: 5_000 },
+    )
+  } catch (error) {
+    logRealtimeError('Could not deliver Yjs change hint locally', error, parsed.data.workspaceId)
+  }
+}
+
 export function createWorkspaceRealtimeGateway(
   io: WorkspaceSocketServer,
   prisma: PrismaClient,
@@ -102,6 +151,16 @@ export function createWorkspaceRealtimeGateway(
       const parsed = WorkspaceChangedEventSchema.parse(event)
       void emitWorkspaceChangedLocally(io, prisma, parsed)
       io.serverSideEmit('workspace:notify', parsed)
+    },
+
+    async publishYjsChanged(event) {
+      const parsed = YjsChangedEventSchema.parse(event)
+      void emitYjsChangedLocally(io, prisma, parsed)
+      try {
+        io.serverSideEmit('yjs:notify', parsed)
+      } catch (error) {
+        logRealtimeError('Could not publish Yjs change hint across instances', error, parsed.workspaceId)
+      }
     },
 
     async revokeWorkspaceMember(workspaceId, subject) {

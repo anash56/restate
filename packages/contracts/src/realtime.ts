@@ -1,5 +1,10 @@
 import { z } from 'zod'
-import { OperationIdSchema, PositiveVersionSchema, WorkspaceIdSchema } from './schemas.js'
+import {
+  DocumentIdSchema,
+  OperationIdSchema,
+  PositiveVersionSchema,
+  WorkspaceIdSchema,
+} from './schemas.js'
 
 export const WorkspaceRoomRequestSchema = z
   .object({ workspaceId: WorkspaceIdSchema })
@@ -35,6 +40,16 @@ export const WorkspaceAccessRevokedEventSchema = z
   })
   .strict()
 
+export const YjsChangedEventSchema = z
+  .object({
+    eventType: z.literal('yjs:changed'),
+    workspaceId: WorkspaceIdSchema,
+    documentId: DocumentIdSchema,
+    sequence: z.number().int().safe().positive(),
+    clientUpdateId: OperationIdSchema,
+  })
+  .strict()
+
 export type WorkspaceRoomRequest = z.infer<typeof WorkspaceRoomRequestSchema>
 export type WorkspaceRoomAcknowledgement = z.infer<
   typeof WorkspaceRoomAcknowledgementSchema
@@ -43,6 +58,7 @@ export type WorkspaceChangedEvent = z.infer<typeof WorkspaceChangedEventSchema>
 export type WorkspaceAccessRevokedEvent = z.infer<
   typeof WorkspaceAccessRevokedEventSchema
 >
+export type YjsChangedEvent = z.infer<typeof YjsChangedEventSchema>
 
 export interface WorkspaceClientToServerEvents {
   'workspace:join': (
@@ -58,4 +74,5 @@ export interface WorkspaceClientToServerEvents {
 export interface WorkspaceServerToClientEvents {
   'workspace:changed': (event: WorkspaceChangedEvent) => void
   'workspace:access-revoked': (event: WorkspaceAccessRevokedEvent) => void
+  'yjs:changed': (event: YjsChangedEvent) => void
 }

@@ -307,6 +307,12 @@ export const YjsDocumentMetadataSchema = z
     message: 'Snapshot sequence cannot exceed the latest document sequence',
   })
 
+export const YjsDocumentCreationSchema = z
+  .object({
+    name: z.string().trim().min(1).max(LIMITS.yjsDocumentNameLength),
+  })
+  .strict()
+
 function base64ByteSchema(maxBytes: number, label: string, allowEmpty = false) {
   return z.string().superRefine((encoded, context) => {
     const validBase64 =
@@ -359,6 +365,15 @@ export const YjsStateVectorRequestSchema = z
   })
   .strict()
 
+export const YjsSyncResponseSchema = z
+  .object({
+    documentId: DocumentIdSchema,
+    sequence: z.number().int().safe().nonnegative(),
+    stateVector: YjsStateVectorSchema,
+    update: base64ByteSchema(LIMITS.maxYjsSyncResponseBytes, 'Yjs sync update', true),
+  })
+  .strict()
+
 export const YjsUpdateBytesSchema = z.custom<Uint8Array>(
   (value) => value instanceof Uint8Array && value.byteLength > 0 && value.byteLength <= LIMITS.maxYjsUpdateBytes,
   'Yjs update bytes are empty or exceed the maximum size',
@@ -403,7 +418,9 @@ export type OperationReceipt = z.infer<typeof OperationReceiptSchema>
 export type ConflictRepresentation = z.infer<typeof ConflictRepresentationSchema>
 export type OidcIdentity = z.infer<typeof OidcIdentitySchema>
 export type YjsDocumentMetadata = z.infer<typeof YjsDocumentMetadataSchema>
+export type YjsDocumentCreation = z.infer<typeof YjsDocumentCreationSchema>
 export type YjsUpdatePayload = z.infer<typeof YjsUpdatePayloadSchema>
 export type YjsStateVectorRequest = z.infer<typeof YjsStateVectorRequestSchema>
+export type YjsSyncResponse = z.infer<typeof YjsSyncResponseSchema>
 export type YjsUpdateReceipt = z.infer<typeof YjsUpdateReceiptSchema>
 export type ValidationError = z.infer<typeof ValidationErrorSchema>

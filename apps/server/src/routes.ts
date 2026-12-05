@@ -41,6 +41,12 @@ import {
   type ExportArtifactStore,
 } from './services/export-storage.js'
 import type { WorkspaceRealtimeService } from './realtime/workspace-events.js'
+import {
+  createYjsDocument,
+  listYjsDocuments,
+  submitYjsUpdate,
+  synchronizeYjsDocument,
+} from './services/yjs-documents.js'
 
 const WorkspaceListResponseSchema = z.object({
   workspaces: z.array(WorkspaceMetadataSchema),
@@ -317,6 +323,54 @@ export function createV1Router(dependencies: RouteDependencies): Router {
         updatedAt: state.updatedAt.toISOString(),
       }),
     )
+  })
+
+  router.get('/workspaces/:workspaceId/documents', async (request, response) => {
+    const identity = requireIdentity(request)
+    const workspaceId = parseWorkspaceId(request.params.workspaceId)
+    const documents = await listYjsDocuments(prisma, workspaceId, identity.subject)
+    response.status(200).json({ documents })
+  })
+
+  router.post('/workspaces/:workspaceId/documents', async (request, response) => {
+    const identity = requireIdentity(request)
+    const workspaceId = parseWorkspaceId(request.params.workspaceId)
+    const document = await createYjsDocument(
+      prisma,
+      workspaceId,
+      identity.subject,
+      request.body,
+    )
+    response.status(201).json(document)
+  })
+
+  router.post('/workspaces/:workspaceId/documents/:documentId/sync', async (request, response) => {
+    const identity = requireIdentity(request)
+    const workspaceId = parseWorkspaceId(request.params.workspaceId)
+    const result = await synchronizeYjsDocument(
+      prisma,
+      workspaceId,
+      request.params.documentId,
+      identity.subject,
+      request.body,
+    )
+    response.status(200).json(result)
+  })
+
+  router.post('/workspaces/:workspaceId/documents/:documentId/updates', async (request, response) => {
+    const identity = requireIdentity(request)
+    const workspaceId = parseWorkspaceId(request.params.workspaceId)
+    const result = await submitYjsUpdate(
+      prisma,
+      workspaceId,
+      request.params.documentId,
+      identity.subject,
+      request.body,
+    )
+    if (result.event) {
+      await dependencies.realtime?.publishYjsChanged(result.event)
+    }
+    response.status(200).json(result.receipt)
   })
 
   router.post('/workspaces/:workspaceId/operations', async (request, response) => {

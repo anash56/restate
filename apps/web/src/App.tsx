@@ -5,10 +5,15 @@ import {
   type JsonChange,
   type JsonObject,
   type JsonValue,
+  type WorkspaceMetadata,
+  type YjsChangedEvent,
+  type YjsDocumentMetadata,
 } from '@restate/contracts'
 import {
+  cacheYjsDocuments,
   cacheWorkspace,
   getCachedWorkspace,
+  listCachedYjsDocuments,
   localDatabase,
   type ReStateDatabase,
 } from './persistence/database.js'
@@ -18,10 +23,13 @@ import {
 } from './api/client.js'
 import { WorkspaceSyncCoordinator } from './sync/coordinator.js'
 import { WorkspaceRealtimeClient } from './sync/realtime.js'
+import { YjsDocumentSession } from './sync/yjs-document.js'
+import { OidcBrowserClient } from './auth/oidc.js'
 import { createWorkspaceStore } from './state/workspace-store.js'
 import './App.css'
 
 const LAST_WORKSPACE_STORAGE_KEY = 'restate:last-workspace'
+const LAST_YJS_DOCUMENT_STORAGE_PREFIX = 'restate:last-yjs-document:'
 
 interface AppProps {
   database?: ReStateDatabase
@@ -87,10 +95,16 @@ function errorMessage(error: unknown): string {
 }
 
 function getApiBaseUrl(): string {
-  return (
-    document.querySelector<HTMLMetaElement>('meta[name="restate-api-base-url"]')?.content ||
-    'http://localhost:3000'
-  )
+  const configured = getMetaValue('restate-api-base-url')
+  return configured && !configured.startsWith('%VITE_')
+    ? configured
+    : 'http://localhost:3000'
+}
+
+function getMetaValue(name: string): string {
+  const content =
+    document.querySelector<HTMLMetaElement>(`meta[name="${name}"]`)?.content ?? ''
+  return content.startsWith('%VITE_') && content.endsWith('%') ? '' : content
 }
 
 function getSocketTransports(): Array<'websocket' | 'polling'> {
@@ -124,6 +138,20 @@ export function App({
   const startupStarted = useRef(false)
   const stateDraftRef = useRef('')
   const workspaceStateRef = useRef<JsonObject | null>(null)
+  const yjsSessionRef = useRef<YjsDocumentSession | null>(null)
+  const [oidcClient] = useState(
+    () =>
+      new OidcBrowserClient({
+        issuer: getMetaValue('restate-oidc-issuer'),
+        clientId: getMetaValue('restate-oidc-client-id'),
+        ...(getMetaValue('restate-oidc-resource')
+          ? { resource: getMetaValue('restate-oidc-resource') }
+          : {}),
+        ...(getMetaValue('restate-oidc-scopes')
+          ? { scopes: getMetaValue('restate-oidc-scopes') }
+          : {}),
+      }),
+  )
   const [services] = useState(() => {
     const api =
       suppliedApi ??
@@ -144,6 +172,17 @@ export function App({
   const [workspaceIdInput, setWorkspaceIdInput] = useState(initialWorkspaceId ?? '')
   const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null)
   const [tokenInput, setTokenInput] = useState('')
+  const [workspaceNameInput, setWorkspaceNameInput] = useState('')
+  const [documentNameInput, setDocumentNameInput] = useState('')
+  const [workspaces, setWorkspaces] = useState<WorkspaceMetadata[]>([])
+  const [yjsDocuments, setYjsDocuments] = useState<YjsDocumentMetadata[]>([])
+  const [activeYjsDocumentId, setActiveYjsDocumentId] = useState<string | null>(null)
+  const [yjsSession, setYjsSession] = useState<YjsDocumentSession | null>(null)
+  const [yjsTextDraft, setYjsTextDraft] = useState('')
+  const [isYjsSaving, setIsYjsSaving] = useState(false)
+  const [yjsPersistenceError, setYjsPersistenceError] = useState('')
+  const [userId, setUserId] = useState('')
+  const [isSigningIn, setIsSigningIn] = useState(false)
   const [hasAccessToken, setHasAccessToken] = useState(Boolean(suppliedApi))
   const [accessTokenRevision, setAccessTokenRevision] = useState(0)
   const [isOnline, setIsOnline] = useState(() => navigator.onLine)
@@ -151,6 +190,23 @@ export function App({
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
   const workspaceState = workspace?.state
+
+  const installAccessToken = useCallback(async (token: string): Promise<void> => {
+    const previousToken = accessTokenRef.current
+    accessTokenRef.current = token
+    try {
+      const identity = await services.api.getIdentity()
+      const nextWorkspaces = await services.api.listWorkspaces()
+      setWorkspaces(nextWorkspaces)
+      setUserId(identity.userId)
+      setHasAccessToken(true)
+      setAccessTokenRevision((revision) => revision + 1)
+    } catch (installError) {
+      accessTokenRef.current = previousToken
+      setHasAccessToken(Boolean(previousToken) || Boolean(suppliedApi))
+      throw installError
+    }
+  }, [services.api, suppliedApi])
 
   const synchronize = useCallback(
     async function runSync(workspaceId: string): Promise<void> {
@@ -195,6 +251,179 @@ export function App({
     },
     [hasAccessToken, isOnline, services.store],
   )
+
+  const refreshWorkspaces = useCallback(async () => {
+    if (!isOnline || !hasAccessToken) {
+      return
+    }
+    try {
+      setWorkspaces(await services.api.listWorkspaces())
+    } catch (workspaceError) {
+      setError(errorMessage(workspaceError))
+    }
+  }, [hasAccessToken, isOnline, services.api])
+
+  const reconcileActiveYjsDocument = useCallback(async () => {
+    const session = yjsSessionRef.current
+    if (session) {
+      await session.synchronize()
+    }
+  }, [])
+
+  const handleYjsChanged = useCallback(
+    async (event: YjsChangedEvent) => {
+      const session = yjsSessionRef.current
+      if (event.workspaceId === activeWorkspaceId && event.documentId === session?.id) {
+        await session.synchronize()
+      }
+    },
+    [activeWorkspaceId],
+  )
+
+  useEffect(() => {
+    void refreshWorkspaces()
+  }, [accessTokenRevision, refreshWorkspaces])
+
+  useEffect(() => {
+    let cancelled = false
+    void oidcClient.completeRedirect().then(
+      (token) => {
+        if (token && !cancelled) {
+          setIsSigningIn(true)
+          void installAccessToken(token)
+            .catch((authError: unknown) => setError(errorMessage(authError)))
+            .finally(() => setIsSigningIn(false))
+        }
+      },
+      (authError: unknown) => {
+        if (!cancelled) {
+          setError(errorMessage(authError))
+        }
+      },
+    )
+    return () => {
+      cancelled = true
+    }
+  }, [installAccessToken, oidcClient])
+
+  useEffect(() => {
+    if (!activeWorkspaceId) {
+      setYjsDocuments([])
+      return
+    }
+    let cancelled = false
+    void (async () => {
+      const cachedDocuments = await listCachedYjsDocuments(database, activeWorkspaceId)
+      if (!cancelled) {
+        setYjsDocuments(cachedDocuments)
+        const lastDocumentId = getLastYjsDocumentId(activeWorkspaceId)
+        if (lastDocumentId && cachedDocuments.some(({ id }) => id === lastDocumentId)) {
+          setActiveYjsDocumentId(lastDocumentId)
+        }
+      }
+      if (isOnline && hasAccessToken) {
+        const remoteDocuments = await services.api.listYjsDocuments(activeWorkspaceId)
+        await cacheYjsDocuments(database, remoteDocuments)
+        if (!cancelled) {
+          setYjsDocuments(remoteDocuments)
+          const lastDocumentId = getLastYjsDocumentId(activeWorkspaceId)
+          if (lastDocumentId && remoteDocuments.some(({ id }) => id === lastDocumentId)) {
+            setActiveYjsDocumentId(lastDocumentId)
+          }
+        }
+      }
+    })().catch((loadError: unknown) => {
+      if (!cancelled) {
+        setError(errorMessage(loadError))
+      }
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    accessTokenRevision,
+    activeWorkspaceId,
+    database,
+    hasAccessToken,
+    isOnline,
+    services.api,
+  ])
+
+  useEffect(() => {
+    if (!activeWorkspaceId || !activeYjsDocumentId) {
+      yjsSessionRef.current = null
+      setYjsSession(null)
+      setYjsTextDraft('')
+      setIsYjsSaving(false)
+      return
+    }
+    let cancelled = false
+    let openedSession: YjsDocumentSession | undefined
+    void YjsDocumentSession.open({
+      database,
+      api: services.api,
+      workspaceId: activeWorkspaceId,
+      documentId: activeYjsDocumentId,
+      onPersistenceChange: (saving, persistenceError) => {
+        if (!cancelled) {
+          setIsYjsSaving(saving)
+          if (persistenceError) {
+            setYjsPersistenceError(persistenceError.message)
+            setError(`Collaborative edit is not saved locally: ${persistenceError.message}`)
+          } else if (!saving) {
+            setYjsPersistenceError('')
+          }
+        }
+      },
+    }).then((session) => {
+      openedSession = session
+      if (cancelled) {
+        void session.close()
+        return
+      }
+      yjsSessionRef.current = session
+      setYjsSession(session)
+      setYjsTextDraft(session.text.toString())
+      return session.subscribeText(setYjsTextDraft)
+    }).catch((sessionError: unknown) => {
+      if (!cancelled) {
+        setError(errorMessage(sessionError))
+      }
+    })
+    return () => {
+      cancelled = true
+      if (openedSession) {
+        if (yjsSessionRef.current === openedSession) {
+          yjsSessionRef.current = null
+        }
+        void openedSession.close()
+      }
+    }
+  }, [activeWorkspaceId, activeYjsDocumentId, database, services.api])
+
+  useEffect(() => {
+    if (!yjsSession || !activeWorkspaceId || !hasAccessToken || !isOnline) {
+      return
+    }
+    void yjsSession.synchronize().then(
+      (latestSequence) => {
+        setYjsDocuments((documents) =>
+          documents.map((document) =>
+            document.id === yjsSession.id
+              ? { ...document, latestSequence }
+              : document,
+          ),
+        )
+      },
+      (syncError: unknown) => setError(errorMessage(syncError)),
+    )
+  }, [
+    accessTokenRevision,
+    activeWorkspaceId,
+    hasAccessToken,
+    isOnline,
+    yjsSession,
+  ])
 
   useEffect(() => {
     const handleOnline = (): void => setIsOnline(true)
@@ -261,6 +490,8 @@ export function App({
       workspaceId: activeWorkspaceId,
       getAccessToken: async () => accessTokenRef.current || null,
       synchronize: () => synchronize(activeWorkspaceId),
+      onYjsChanged: handleYjsChanged,
+      onJoined: reconcileActiveYjsDocument,
       onError: setError,
       transports,
     })
@@ -271,6 +502,8 @@ export function App({
     activeWorkspaceId,
     hasAccessToken,
     isOnline,
+    handleYjsChanged,
+    reconcileActiveYjsDocument,
     suppliedApi,
     synchronize,
   ])
@@ -298,9 +531,7 @@ export function App({
     }
   }, [workspaceState])
 
-  async function openWorkspace(event: FormEvent<HTMLFormElement>): Promise<void> {
-    event.preventDefault()
-    const workspaceId = workspaceIdInput.trim()
+  async function openWorkspaceById(workspaceId: string): Promise<void> {
     setError('')
     setNotice('')
     try {
@@ -325,9 +556,11 @@ export function App({
         workspaceStateRef.current = null
         stateDraftRef.current = ''
         setStateDraft('')
+        setActiveYjsDocumentId(null)
       }
       await services.store.getState().hydrate(workspaceId)
       setActiveWorkspaceId(workspaceId)
+      setWorkspaceIdInput(workspaceId)
       try {
         window.localStorage.setItem(LAST_WORKSPACE_STORAGE_KEY, workspaceId)
       } catch {
@@ -338,19 +571,118 @@ export function App({
     }
   }
 
-  function connectAccessToken(event: FormEvent<HTMLFormElement>): void {
+  async function openWorkspace(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault()
+    await openWorkspaceById(workspaceIdInput.trim())
+  }
+
+  function getLastYjsDocumentId(workspaceId: string): string | null {
+    try {
+      return window.localStorage.getItem(`${LAST_YJS_DOCUMENT_STORAGE_PREFIX}${workspaceId}`)
+    } catch {
+      return null
+    }
+  }
+
+  function selectYjsDocument(documentId: string): void {
+    setActiveYjsDocumentId(documentId)
+    if (!activeWorkspaceId) {
+      return
+    }
+    try {
+      window.localStorage.setItem(
+        `${LAST_YJS_DOCUMENT_STORAGE_PREFIX}${activeWorkspaceId}`,
+        documentId,
+      )
+    } catch {
+      setNotice('The document is open, but this browser cannot remember it for next startup.')
+    }
+  }
+
+  async function createWorkspace(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault()
+    if (!isOnline || !hasAccessToken) {
+      setError('Connect to the API while online before creating a workspace.')
+      return
+    }
+    try {
+      const created = await services.api.createWorkspace(workspaceNameInput, {})
+      await cacheWorkspace(database, {
+        id: created.id,
+        name: created.name,
+        state: created.state,
+        serverVersion: created.version,
+        updatedAt: created.updatedAt,
+      })
+      setWorkspaceNameInput('')
+      await openWorkspaceById(created.id)
+      setWorkspaces(await services.api.listWorkspaces())
+    } catch (createError) {
+      setError(errorMessage(createError))
+    }
+  }
+
+  async function createYjsDocument(event: FormEvent<HTMLFormElement>): Promise<void> {
+    event.preventDefault()
+    if (!activeWorkspaceId || !isOnline || !hasAccessToken) {
+      setError('Connect to the API while online before creating a collaborative document.')
+      return
+    }
+    try {
+      const document = await services.api.createYjsDocument(
+        activeWorkspaceId,
+        documentNameInput,
+      )
+      await cacheYjsDocuments(database, [document])
+      setYjsDocuments((documents) => [...documents, document])
+      setDocumentNameInput('')
+      selectYjsDocument(document.id)
+    } catch (createError) {
+      setError(errorMessage(createError))
+    }
+  }
+
+  async function connectAccessToken(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
     const token = tokenInput.trim()
     if (!token && !suppliedApi) {
       setError('Enter an OIDC access token to synchronize with the API.')
       return
     }
-    accessTokenRef.current = token
-    setHasAccessToken(Boolean(token) || Boolean(suppliedApi))
-    setAccessTokenRevision((revision) => revision + 1)
-    setTokenInput('')
+    if (!token && suppliedApi) {
+      setHasAccessToken(true)
+      setAccessTokenRevision((revision) => revision + 1)
+      setError('')
+      return
+    }
+    try {
+      await installAccessToken(token)
+      setTokenInput('')
+      setError('')
+      setNotice('Signed in for this session. The access token is held in memory only.')
+    } catch (authenticationError) {
+      setError(errorMessage(authenticationError))
+    }
+  }
+
+  async function beginOidcSignIn(): Promise<void> {
+    setIsSigningIn(true)
     setError('')
-    setNotice('Access token is held in memory only.')
+    try {
+      await oidcClient.beginSignIn()
+    } catch (signInError) {
+      setIsSigningIn(false)
+      setError(errorMessage(signInError))
+    }
+  }
+
+  function disconnect(): void {
+    accessTokenRef.current = ''
+    setHasAccessToken(false)
+    setAccessTokenRevision((revision) => revision + 1)
+    setWorkspaces([])
+    setUserId('')
+    setNotice('Signed out. Workspace and document edits remain saved on this device.')
   }
 
   async function saveLocalEdit(): Promise<void> {
@@ -398,6 +730,8 @@ export function App({
       ? 'Offline'
       : hasUnsavedDraft
         ? 'Unsaved edits'
+        : isYjsSaving
+          ? 'Saving locally'
         : syncStatus === 'syncing'
           ? 'Syncing'
           : hasPendingOperations || syncStatus === 'failed' || syncStatus === 'paused'
@@ -439,7 +773,16 @@ export function App({
           </div>
         </form>
 
-        <form className="token-form" onSubmit={connectAccessToken}>
+        <form className="token-form" onSubmit={(event) => void connectAccessToken(event)}>
+          {oidcClient.isConfigured && (
+            <button
+              type="button"
+              onClick={() => void beginOidcSignIn()}
+              disabled={isSigningIn}
+            >
+              {isSigningIn ? 'Signing in…' : 'Sign in with OIDC'}
+            </button>
+          )}
           <label htmlFor="access-token">OIDC access token</label>
           <div className="form-row">
             <input
@@ -453,15 +796,65 @@ export function App({
             <button type="submit" className="button-secondary">
               Connect
             </button>
+            {hasAccessToken && (
+              <button type="button" className="button-secondary" onClick={disconnect}>
+                Sign out
+              </button>
+            )}
           </div>
           <p className="field-note">The token remains in memory and is not written to IndexedDB.</p>
         </form>
       </section>
 
+      {hasAccessToken && (
+        <section className="workspace-directory" aria-label="Your workspaces">
+          <div className="workspace-heading">
+            <div>
+              <p className="eyebrow">Signed in{userId ? ` as ${userId}` : ''}</p>
+              <h2>Your workspaces</h2>
+            </div>
+          </div>
+          {workspaces.length > 0 ? (
+            <ul className="workspace-list">
+              {workspaces.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    className="workspace-choice"
+                    onClick={() => void openWorkspaceById(item.id)}
+                  >
+                    <span>{item.name}</span>
+                    <span className="field-note">{item.role} · v{item.version}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="field-note">No workspaces are available for this account yet.</p>
+          )}
+          <form className="create-workspace-form" onSubmit={(event) => void createWorkspace(event)}>
+            <label htmlFor="workspace-name">Create a workspace</label>
+            <div className="form-row">
+              <input
+                id="workspace-name"
+                value={workspaceNameInput}
+                onChange={(event) => setWorkspaceNameInput(event.target.value)}
+                maxLength={120}
+                placeholder="Workspace name"
+              />
+              <button type="submit" disabled={!isOnline || !workspaceNameInput.trim()}>
+                Create
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
       {error && <p className="message message--error" role="alert">{error}</p>}
       {notice && <p className="message" role="status">{notice}</p>}
 
       {workspace ? (
+        <>
         <section className="workspace-panel" aria-labelledby="workspace-title">
           <div className="workspace-heading">
             <div>
@@ -514,6 +907,98 @@ export function App({
             </button>
           </div>
         </section>
+        <section className="workspace-panel" aria-labelledby="documents-title">
+          <div className="workspace-heading">
+            <div>
+              <p className="eyebrow">Yjs collaborative text</p>
+              <h2 id="documents-title">Documents</h2>
+            </div>
+            <span className="pending-count">{yjsDocuments.length} available</span>
+          </div>
+          {yjsDocuments.length > 0 && (
+            <ul className="workspace-list">
+              {yjsDocuments.map((document) => (
+                <li key={document.id}>
+                  <button
+                    type="button"
+                    className="workspace-choice"
+                    aria-pressed={activeYjsDocumentId === document.id}
+                    onClick={() => selectYjsDocument(document.id)}
+                  >
+                    <span>{document.name}</span>
+                    <span className="field-note">
+                      sequence {document.latestSequence}
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <form className="create-workspace-form" onSubmit={(event) => void createYjsDocument(event)}>
+            <label htmlFor="document-name">Create a collaborative document</label>
+            <div className="form-row">
+              <input
+                id="document-name"
+                value={documentNameInput}
+                onChange={(event) => setDocumentNameInput(event.target.value)}
+                maxLength={120}
+                placeholder="Document name"
+              />
+              <button
+                type="submit"
+                disabled={!hasAccessToken || !isOnline || !documentNameInput.trim()}
+              >
+                Create
+              </button>
+            </div>
+          </form>
+          {activeYjsDocumentId && yjsSession ? (
+            <>
+              <label className="state-label" htmlFor="collaborative-document">
+                {yjsDocuments.find((document) => document.id === activeYjsDocumentId)?.name ??
+                  'Collaborative document'}
+              </label>
+              <textarea
+                id="collaborative-document"
+                value={yjsTextDraft}
+                onChange={(event) => yjsSession.replaceText(event.target.value)}
+                spellCheck={false}
+                rows={10}
+              />
+              {yjsPersistenceError && (
+                <p className="message message--error" role="alert">
+                  This collaborative edit is not saved locally: {yjsPersistenceError}
+                </p>
+              )}
+              <div className="editor-actions">
+                <p className="field-note" role="status">
+                  {isYjsSaving
+                    ? 'Saving locally…'
+                    : !isOnline
+                      ? 'Offline; pending updates will sync when reconnected.'
+                      : hasAccessToken
+                        ? 'Saved locally; server reconciliation uses Yjs state vectors.'
+                        : 'Saved locally; sign in to synchronize.'}
+                </p>
+                <button
+                  type="button"
+                  className="button-secondary"
+                  disabled={!hasAccessToken || !isOnline || isYjsSaving}
+                  onClick={() => void yjsSession.synchronize().catch((syncError: unknown) =>
+                    setError(errorMessage(syncError)),
+                  )}
+                >
+                  Sync document
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="field-note">
+              Choose a document to edit offline or synchronize with workspace members.
+            </p>
+          )}
+        </section>
+        </>
       ) : (
         <section className="empty-state">
           <h2>Open a workspace</h2>

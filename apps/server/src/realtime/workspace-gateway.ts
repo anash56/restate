@@ -6,6 +6,7 @@ import {
   type WorkspaceServerToClientEvents,
   type WorkspaceRoomAcknowledgement,
   type WorkspaceChangedEvent,
+  type YjsChangedEvent,
 } from '@restate/contracts'
 import type { Server as HttpServer } from 'node:http'
 import { Server as SocketIoServer, type Socket } from 'socket.io'
@@ -25,11 +26,13 @@ import {
 import {
   createWorkspaceRealtimeGateway,
   emitWorkspaceChangedLocally,
+  emitYjsChangedLocally,
 } from './workspace-events.js'
 import { z } from 'zod'
 
 interface WorkspaceInterServerEvents {
   'workspace:notify': (event: WorkspaceChangedEvent) => void
+  'yjs:notify': (event: YjsChangedEvent) => void
 }
 
 interface WorkspaceSocketData {
@@ -160,6 +163,9 @@ function installSocketHandlers(
 ): void {
   io.on('workspace:notify', (event) => {
     void emitWorkspaceChangedLocally(io, prisma, event)
+  })
+  io.on('yjs:notify', (event) => {
+    void emitYjsChangedLocally(io, prisma, event)
   })
 
   io.use(async (socket, next) => {

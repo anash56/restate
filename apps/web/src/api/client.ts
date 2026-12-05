@@ -1,13 +1,25 @@
 import {
+  DocumentIdSchema,
   JsonPointerSchema,
   JsonValueSchema,
   OperationIdSchema,
   PositiveVersionSchema,
+  WorkspaceCreationSchema,
   WorkspaceIdSchema,
+  WorkspaceMetadataSchema,
   WorkspaceStateSchema,
+  YjsDocumentCreationSchema,
+  YjsDocumentMetadataSchema,
+  YjsStateVectorRequestSchema,
+  YjsSyncResponseSchema,
+  YjsUpdatePayloadSchema,
+  YjsUpdateReceiptSchema,
   type JsonChange,
   type JsonObject,
   type JsonValue,
+  type YjsDocumentMetadata,
+  type YjsSyncResponse,
+  type YjsUpdateReceipt,
 } from '@restate/contracts'
 import { z } from 'zod'
 
@@ -106,12 +118,45 @@ export class WorkspaceApiTransportError extends Error {
   }
 }
 
-export interface WorkspaceApiClient {
+function bytesToBase64(bytes: Uint8Array): string {
+  let binary = ''
+  for (let offset = 0; offset < bytes.length; offset += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 0x8000))
+  }
+  return btoa(binary)
+}
+
+export interface WorkspaceSyncApiClient {
   getWorkspaceState(workspaceId: string): Promise<CanonicalWorkspace>
   submitOperation(
     workspaceId: string,
     operation: { operationId: string; baseVersion: number; changes: JsonChange[] },
   ): Promise<RemoteOperationOutcome>
+}
+
+export interface WorkspaceApiClient extends WorkspaceSyncApiClient {
+  getIdentity(): Promise<{ userId: string }>
+  listWorkspaces(): Promise<z.infer<typeof WorkspaceMetadataSchema>[]>
+  createWorkspace(name: string, initialState?: JsonObject): Promise<{
+    id: string
+    name: string
+    version: number
+    state: JsonObject
+    updatedAt: number
+  }>
+  listYjsDocuments(workspaceId: string): Promise<YjsDocumentMetadata[]>
+  createYjsDocument(workspaceId: string, name: string): Promise<YjsDocumentMetadata>
+  synchronizeYjsDocument(
+    workspaceId: string,
+    documentId: string,
+    stateVector: string,
+  ): Promise<YjsSyncResponse>
+  submitYjsUpdate(
+    workspaceId: string,
+    documentId: string,
+    clientUpdateId: string,
+    update: Uint8Array,
+  ): Promise<YjsUpdateReceipt>
 }
 
 export interface FetchWorkspaceApiOptions {
@@ -188,6 +233,36 @@ export function createWorkspaceApiClient(
   }
 
   return {
+    async getIdentity() {
+      const response = z.object({ userId: z.string().min(1) }).strict().parse(
+        await send('/v1/auth/me', 'GET'),
+      )
+      return response
+    },
+    async listWorkspaces() {
+      const response = z.object({
+        workspaces: z.array(WorkspaceMetadataSchema),
+      }).strict().parse(await send('/v1/workspaces', 'GET'))
+      return response.workspaces
+    },
+    async createWorkspace(name, initialState = {}) {
+      const body = WorkspaceCreationSchema.parse({ name, initialState })
+      const response = z.object({
+        id: WorkspaceIdSchema,
+        name: z.string().min(1),
+        role: z.literal('owner'),
+        version: PositiveVersionSchema,
+        updatedAt: z.string().datetime({ offset: true }),
+        state: WorkspaceStateSchema,
+      }).strict().parse(await send('/v1/workspaces', 'POST', body))
+      return {
+        id: response.id,
+        name: response.name,
+        version: response.version,
+        state: response.state,
+        updatedAt: Date.parse(response.updatedAt),
+      }
+    },
     async getWorkspaceState(workspaceId) {
       const id = WorkspaceIdSchema.parse(workspaceId)
       const response = CanonicalWorkspaceSchema.parse(
@@ -226,6 +301,52 @@ export function createWorkspaceApiClient(
         'INVALID_API_RESPONSE',
         'Workspace API returned an invalid operation outcome.',
         true,
+      )
+    },
+    async listYjsDocuments(workspaceId) {
+      const id = WorkspaceIdSchema.parse(workspaceId)
+      const response = z.object({
+        documents: z.array(YjsDocumentMetadataSchema),
+      }).strict().parse(
+        await send(`/v1/workspaces/${encodeURIComponent(id)}/documents`, 'GET'),
+      )
+      return response.documents
+    },
+    async createYjsDocument(workspaceId, name) {
+      const id = WorkspaceIdSchema.parse(workspaceId)
+      const body = YjsDocumentCreationSchema.parse({ name })
+      return YjsDocumentMetadataSchema.parse(
+        await send(`/v1/workspaces/${encodeURIComponent(id)}/documents`, 'POST', body),
+      )
+    },
+    async synchronizeYjsDocument(workspaceId, documentId, stateVector) {
+      const id = WorkspaceIdSchema.parse(workspaceId)
+      const parsedDocumentId = DocumentIdSchema.parse(documentId)
+      const body = YjsStateVectorRequestSchema.parse({
+        documentId: parsedDocumentId,
+        stateVector,
+      })
+      return YjsSyncResponseSchema.parse(
+        await send(
+          `/v1/workspaces/${encodeURIComponent(id)}/documents/${encodeURIComponent(parsedDocumentId)}/sync`,
+          'POST',
+          body,
+        ),
+      )
+    },
+    async submitYjsUpdate(workspaceId, documentId, clientUpdateId, update) {
+      const id = WorkspaceIdSchema.parse(workspaceId)
+      const body = YjsUpdatePayloadSchema.parse({
+        documentId: DocumentIdSchema.parse(documentId),
+        clientUpdateId: OperationIdSchema.parse(clientUpdateId),
+        update: bytesToBase64(update),
+      })
+      return YjsUpdateReceiptSchema.parse(
+        await send(
+          `/v1/workspaces/${encodeURIComponent(id)}/documents/${encodeURIComponent(body.documentId)}/updates`,
+          'POST',
+          body,
+        ),
       )
     },
   }

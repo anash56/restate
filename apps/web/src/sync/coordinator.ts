@@ -16,7 +16,7 @@ import {
 import type {
   CanonicalWorkspace,
   RemoteOperationOutcome,
-  WorkspaceApiClient,
+  WorkspaceSyncApiClient,
 } from '../api/client.js'
 import { WorkspaceApiError, WorkspaceApiTransportError } from '../api/client.js'
 
@@ -67,7 +67,7 @@ function normalizeChanges(changes: JsonChange[]): JsonChange[] {
 
 export class WorkspaceSyncCoordinator {
   private readonly database: ReStateDatabase
-  private readonly api: WorkspaceApiClient
+  private readonly api: WorkspaceSyncApiClient
   private readonly now: () => number
   private readonly random: () => number
   private readonly retryBaseMs: number
@@ -79,7 +79,7 @@ export class WorkspaceSyncCoordinator {
 
   constructor(
     database: ReStateDatabase,
-    api: WorkspaceApiClient,
+    api: WorkspaceSyncApiClient,
     options: SyncCoordinatorOptions = {},
   ) {
     this.database = database

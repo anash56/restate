@@ -92,6 +92,7 @@
 
 .connection-panel,
 .workspace-panel,
+.workspace-directory,
 .empty-state,
 .conflict-panel {
   background: #fff;
@@ -106,6 +107,44 @@
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin-bottom: 1.5rem;
   padding: 1.25rem;
+}
+
+.workspace-directory {
+  margin-top: 1.5rem;
+  padding: 1.25rem;
+}
+
+.workspace-list {
+  display: grid;
+  gap: 0.5rem;
+  list-style: none;
+  margin: 0 0 1.25rem;
+  padding: 0;
+}
+
+.workspace-choice {
+  align-items: center;
+  background: #fbfcfe;
+  border-color: #e2e7ef;
+  color: #172033;
+  display: flex;
+  justify-content: space-between;
+  text-align: left;
+  white-space: normal;
+  width: 100%;
+}
+
+.workspace-choice:hover:not(:disabled) {
+  background: #f2f5fa;
+}
+
+.workspace-choice[aria-pressed='true'] {
+  border-color: #4774d1;
+  box-shadow: inset 0 0 0 1px #4774d1;
+}
+
+.create-workspace-form {
+  margin-top: 1rem;
 }
 
 .workspace-form,
@@ -195,6 +234,7 @@ button:disabled {
 }
 
 .workspace-panel,
+.workspace-directory,
 .empty-state,
 .conflict-panel {
   margin-top: 1.5rem;

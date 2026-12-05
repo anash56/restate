@@ -3,6 +3,7 @@ import { LIMITS } from '@restate/contracts'
 import type { PrismaClient } from '@prisma/client'
 import type { TokenVerifier } from './auth/oidc.js'
 import { errorHandler, requestIdMiddleware } from './http/errors.js'
+import { apiCorsOriginsFromEnvironment, createApiCorsMiddleware } from './http/cors.js'
 import { createV1Router } from './routes.js'
 import type { ExportArtifactStore } from './services/export-storage.js'
 import type { WorkspaceRealtimeService } from './realtime/workspace-events.js'
@@ -18,6 +19,7 @@ export function createApp(dependencies: AppDependencies) {
   const app = express()
 
   app.use(requestIdMiddleware)
+  app.use(createApiCorsMiddleware(apiCorsOriginsFromEnvironment()))
   app.use(express.json({ limit: LIMITS.workspaceJsonBytes + 16_384 }))
 
   app.get('/health', (_request, response) => {

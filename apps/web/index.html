@@ -4,8 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#f7f8fb" />
-    <meta name="restate-api-base-url" content="http://localhost:3000" />
+    <meta name="restate-api-base-url" content="%VITE_API_BASE_URL%" />
     <meta name="restate-socket-transports" content="websocket" />
+    <meta name="restate-oidc-issuer" content="%VITE_OIDC_ISSUER%" />
+    <meta name="restate-oidc-client-id" content="%VITE_OIDC_CLIENT_ID%" />
+    <meta name="restate-oidc-resource" content="%VITE_OIDC_RESOURCE%" />
+    <meta name="restate-oidc-scopes" content="%VITE_OIDC_SCOPES%" />
     <title>ReState</title>
   </head>
   <body>
