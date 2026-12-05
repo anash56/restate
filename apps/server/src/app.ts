@@ -4,10 +4,12 @@ import type { PrismaClient } from '@prisma/client'
 import type { TokenVerifier } from './auth/oidc.js'
 import { errorHandler, requestIdMiddleware } from './http/errors.js'
 import { createV1Router } from './routes.js'
+import type { ExportArtifactStore } from './services/export-storage.js'
 
 export interface AppDependencies {
   prisma: PrismaClient
   verifier: TokenVerifier
+  artifactStore?: ExportArtifactStore
 }
 
 export function createApp(dependencies: AppDependencies) {

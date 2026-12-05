@@ -15,6 +15,7 @@ import {
   canonicalJsonStringify,
 } from '@restate/contracts'
 import express, { type Router } from 'express'
+import { pipeline } from 'node:stream/promises'
 import { z } from 'zod'
 import { createAuthenticationMiddleware, requireIdentity } from './auth/middleware.js'
 import {
@@ -28,6 +29,17 @@ import {
 } from './services/workspace-access.js'
 import type { TokenVerifier } from './auth/oidc.js'
 import { ApiError } from './http/errors.js'
+import {
+  parseExportId,
+  readWorkspaceExportStatus,
+  requestWorkspaceExport,
+  streamWorkspaceExport,
+} from './services/exports.js'
+import {
+  ArtifactNotFoundError,
+  createExportArtifactStore,
+  type ExportArtifactStore,
+} from './services/export-storage.js'
 
 const WorkspaceListResponseSchema = z.object({
   workspaces: z.array(WorkspaceMetadataSchema),
@@ -106,6 +118,7 @@ const OperationCursorSchema = z
 interface RouteDependencies {
   prisma: PrismaClient
   verifier: TokenVerifier
+  artifactStore?: ExportArtifactStore
 }
 
 interface WorkspaceListRow {
@@ -192,6 +205,7 @@ function parseLimit(value: unknown): number {
 export function createV1Router(dependencies: RouteDependencies): Router {
   const router = express.Router()
   const { prisma } = dependencies
+  const artifactStore = dependencies.artifactStore ?? createExportArtifactStore()
   router.use(createAuthenticationMiddleware(prisma, dependencies.verifier))
 
   router.get('/auth/me', (request, response) => {
@@ -437,6 +451,50 @@ export function createV1Router(dependencies: RouteDependencies): Router {
     })
 
     response.status(204).end()
+  })
+
+  router.post('/workspaces/:workspaceId/exports', async (request, response) => {
+    const identity = requireIdentity(request)
+    const workspaceId = parseWorkspaceId(request.params.workspaceId)
+    const result = await requestWorkspaceExport(prisma, {
+      workspaceId,
+      requestedBy: identity.subject,
+      body: request.body,
+    })
+    response.status(202).json(result)
+  })
+
+  router.get('/exports/:exportId', async (request, response) => {
+    const identity = requireIdentity(request)
+    const result = await readWorkspaceExportStatus(prisma, {
+      exportId: parseExportId(request.params.exportId),
+      requestedBy: identity.subject,
+    })
+    response.status(200).json(result)
+  })
+
+  router.get('/exports/:exportId/download', async (request, response, next) => {
+    const identity = requireIdentity(request)
+    const exportId = parseExportId(request.params.exportId)
+    try {
+      const { stream, contentLength, fileName } = await streamWorkspaceExport(prisma, artifactStore, {
+        exportId,
+        requestedBy: identity.subject,
+      })
+      response
+        .status(200)
+        .setHeader('Cache-Control', 'private, no-store')
+        .setHeader('Content-Length', contentLength)
+        .attachment(fileName)
+        .type('application/json')
+      await pipeline(stream, response)
+    } catch (error) {
+      if (error instanceof ArtifactNotFoundError) {
+        next(new ApiError(404, 'EXPORT_NOT_FOUND', 'Export artifact was not found.'))
+        return
+      }
+      next(error)
+    }
   })
 
   return router

@@ -644,11 +644,13 @@ sequenceDiagram
 
 - Trigger: Authorized user requests export.
 - Transaction: Lock workspace, verify membership under the revocation serialization rule, select current or requested retained immutable revision, create `WorkspaceExport`, and create `OutboxJob` referencing exact `workspace_id + revision_version`.
-- Worker: Re-read that immutable revision and generate an artifact under an immutable, generation-specific temporary key such as `exports/<exportId>/g<dispatchGeneration>/<workerLeaseToken>.tmp`. A stale generation/worker therefore cannot overwrite another attempt's bytes.
+- Worker: Re-read that immutable revision and generate an artifact under an immutable, generation-specific temporary key such as `exports/<exportId>/g-<dispatchGeneration>/<workerLeaseToken>.json`. A stale generation/worker therefore cannot overwrite another attempt's bytes.
 - Finalize: In one short PostgreSQL transaction, lock the outbox/export rows, verify the current `dispatch_generation` and worker lease token, then set `WorkspaceExport.artifact_key` to the winning immutable temporary object's key, mark the export completed, and mark the outbox job completed. These PostgreSQL business effects and durable completion records commit atomically. The artifact reference is not exposed before commit; export status/download APIs only publish a URL after reading the committed `completed` row and rechecking current workspace membership.
 - Retry/idempotency: Export ID and outbox ID are stable; each generation/worker attempt writes a distinct temporary key. Never read a later workspace revision by accident.
 - Orphan cleanup: After the maximum worker lease/retry window plus a safety grace period, cleanup lists generation-specific temporary objects and deletes only keys not referenced by a committed `WorkspaceExport.artifact_key` whose associated outbox generation is no longer active. It must not delete an artifact referenced by a completed export or a temporary object owned by a live worker lease.
 - Failure: Retry transient failures with bounded backoff; mark permanent failures and expose status.
+
+The implementation uses private local filesystem storage for development and configurable private S3-compatible storage for production. Production rejects filesystem storage and requires explicit bucket credentials/configuration. Export artifacts are JSON envelopes containing the workspace ID, immutable revision version, checksum, and state, bounded by the shared 10 MiB export limit. Downloads are streamed through the authenticated API; storage keys are never returned to clients. The default retention is seven days. The dispatcher periodically scans artifacts with bounded memory and removes only keys older than the configured safety grace that are not referenced by a completed export or protected by a live worker lease.
 
 **Yjs snapshot:**
 
@@ -1053,10 +1055,10 @@ A solo developer has roughly 1.5 days. The complete target above is substantiall
 3. **Offline rebase correctness:** Preserving original base information and distinguishing unsent from uncertain operations is essential; test crash/reconnect paths early.
 4. **Receipt retention:** Choose an operation retry horizon and retain accepted result revisions/conflict outcomes long enough to make retries safe.
 5. **Outbox reconciliation policy:** Choose lease durations, worker heartbeat interval, job-specific maximum execution time, and stale-dispatch grace to avoid fencing healthy long jobs.
-6. **Export artifact storage:** Select a private object store/location, expiry policy, and deterministic key strategy; do not store large export files in PostgreSQL or Redis.
+6. **Export artifact storage:** Development uses a private local filesystem directory; production requires private S3-compatible storage configured through environment variables. Exports expire after seven days by default, downloads are authenticated, and generation/lease-specific keys prevent stale workers from replacing committed results.
 7. **Yjs schema and retention:** Decide supported document types, maximum update sizes, receipt horizon, snapshot cadence, and how long state vectors/sequence metadata remain available.
 8. **Redis service configuration:** Confirm provider support for `noeviction`, persistence, TLS, private networking, connection limits, and separate pub/sub clients.
 9. **Deployment topology:** Confirm Render service/process sizing and connection limits for API, dispatcher, worker, managed PostgreSQL, and Redis.
 10. **Schedule:** Auth, multi-instance WebSockets, BullMQ recovery, and Yjs snapshots are each meaningful work; the complete target is not a credible 1.5-day solo build. Stage implementation and make demo claims match actual tests.
 
-**Review gate:** Before implementation, agree on the workspace capture schema/limits, OIDC provider, conflict UX and path rules, receipt/retention horizons, export artifact store, outbox lease/heartbeat values, Yjs snapshot cadence, and deployment sizing. This is a proposed architecture, not evidence that any feature has already been implemented.
+**Review gate for future phases:** Confirm the workspace capture boundary, conflict UX, receipt retention, Yjs snapshot cadence, and deployment sizing before expanding those features. This document describes the target architecture; implementation and verification status must be reported separately.

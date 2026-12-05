@@ -12,6 +12,9 @@
   ],
   "scripts": {
     "dev": "npm run db:generate && npm run build --workspace @restate/contracts && concurrently --kill-others-on-fail --names web,server \"npm run dev --workspace @restate/web\" \"npm run dev --workspace @restate/server\"",
+    "dev:api": "npm run dev --workspace @restate/server",
+    "dev:dispatcher": "npm run dev:dispatcher --workspace @restate/server",
+    "dev:worker": "npm run dev:worker --workspace @restate/server",
     "build": "npm run db:generate && npm run build --workspace @restate/contracts && npm run build --workspace @restate/server && npm run build --workspace @restate/web",
     "lint": "eslint apps/web apps/server packages/contracts",
     "typecheck": "npm run db:generate && npm run build --workspace @restate/contracts && npm run typecheck --workspace @restate/server && npm run typecheck --workspace @restate/web",
@@ -20,6 +23,7 @@
     "db:deploy": "prisma migrate deploy --schema apps/server/prisma/schema.prisma",
     "test": "npm run db:generate && npm run build --workspace @restate/contracts && npm run db:deploy && jest --runInBand",
     "dev:infra": "docker compose up -d",
+    "dev:stack": "docker compose --profile app up --build",
     "dev:infra:down": "docker compose down"
   },
   "devDependencies": {

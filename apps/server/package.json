@@ -5,14 +5,21 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file=../../.env --import tsx/esm --watch src/index.ts",
+    "dev:dispatcher": "node --env-file=../../.env --import tsx/esm --watch src/dispatcher.ts",
+    "dev:worker": "node --env-file=../../.env --import tsx/esm --watch src/worker.ts",
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "start": "node dist/index.js"
+    "start": "node dist/index.js",
+    "start:dispatcher": "node dist/dispatcher.js",
+    "start:worker": "node dist/worker.js"
   },
   "dependencies": {
+    "@aws-sdk/client-s3": "^3.1185.0",
     "@prisma/client": "^6.19.3",
     "@restate/contracts": "0.1.0",
+    "bullmq": "^6.7.12",
     "express": "^5.1.0",
+    "ioredis": "^6.1.1",
     "jose": "^6.2.19"
   },
   "devDependencies": {
