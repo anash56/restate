@@ -25,6 +25,7 @@ import {
 } from './api/client.js'
 import { WorkspaceSyncCoordinator } from './sync/coordinator.js'
 import { WorkspaceRealtimeClient } from './sync/realtime.js'
+import { summarizeSyncDiagnostics } from './sync/diagnostics.js'
 import { YjsDocumentSession } from './sync/yjs-document.js'
 import { OidcBrowserClient } from './auth/oidc.js'
 import { createWorkspaceStore } from './state/workspace-store.js'
@@ -840,6 +841,7 @@ export function App({
   const hasPendingOperations = outbox.some(
     (operation) => operation.deliveryStatus !== 'acknowledged',
   )
+  const syncDiagnostics = summarizeSyncDiagnostics(outbox, conflicts)
   let hasUnsavedDraft = false
   if (workspace) {
     try {
@@ -1092,7 +1094,91 @@ export function App({
             </button>
           </div>
         </section>
-        <section className="workspace-panel" aria-labelledby="documents-title">
+        <section className="sync-diagnostics-panel" aria-labelledby="sync-diagnostics-title">
+          <details>
+            <summary className="sync-diagnostics-summary">
+              <span>
+                <strong id="sync-diagnostics-title">Sync diagnostics</strong>
+                <small>Local delivery and recovery state</small>
+              </span>
+              <span className="sync-diagnostics-total">
+                {syncDiagnostics.pendingOperations} pending Â· {syncDiagnostics.unresolvedConflicts} conflicts
+              </span>
+            </summary>
+            <div className="sync-diagnostics-content">
+              <div className="sync-diagnostics-grid">
+                <article>
+                  <span>Network</span>
+                  <strong>{isOnline ? 'Online' : 'Offline'}</strong>
+                </article>
+                <article>
+                  <span>API authentication</span>
+                  <strong>{hasAccessToken ? 'Connected' : 'Not connected'}</strong>
+                </article>
+                <article>
+                  <span>Sync engine</span>
+                  <strong>
+                    {syncStatus === 'syncing'
+                      ? 'Syncing'
+                      : syncStatus === 'paused'
+                        ? 'Paused'
+                        : syncStatus === 'failed'
+                          ? 'Failed'
+                          : 'Idle'}
+                  </strong>
+                </article>
+                <article>
+                  <span>Latest result</span>
+                  <strong>
+                    {lastSyncResult === null
+                      ? 'No attempt recorded'
+                      : lastSyncResult.status === 'complete'
+                        ? `Completed Â· ${lastSyncResult.submitted} submitted`
+                        : lastSyncResult.status === 'retry-scheduled'
+                          ? 'Retry scheduled'
+                          : lastSyncResult.status === 'failed'
+                            ? `Blocked Â· ${lastSyncResult.code}`
+                            : lastSyncResult.status === 'paused'
+                              ? 'Paused for conflict'
+                              : 'Another sync run is active'}
+                  </strong>
+                </article>
+              </div>
+
+              <div className="sync-diagnostics-counts" aria-label="Outbox operation counts">
+                <div><span>Queued</span><strong>{syncDiagnostics.queued}</strong></div>
+                <div><span>Sending</span><strong>{syncDiagnostics.sending}</strong></div>
+                <div><span>Uncertain</span><strong>{syncDiagnostics.uncertain}</strong></div>
+                <div><span>Accepted</span><strong>{syncDiagnostics.accepted}</strong></div>
+                <div><span>Failed</span><strong>{syncDiagnostics.failed}</strong></div>
+                <div><span>Conflict operations</span><strong>{syncDiagnostics.conflictOperations}</strong></div>
+              </div>
+
+              <dl className="sync-diagnostics-timing">
+                <div>
+                  <dt>Oldest pending operation</dt>
+                  <dd>
+                    {syncDiagnostics.oldestPendingAt === null
+                      ? 'None'
+                      : new Date(syncDiagnostics.oldestPendingAt).toLocaleString()}
+                  </dd>
+                </div>
+                <div>
+                  <dt>Next scheduled retry</dt>
+                  <dd>
+                    {syncDiagnostics.nextRetryAt === null
+                      ? 'Not scheduled'
+                      : new Date(syncDiagnostics.nextRetryAt).toLocaleString()}
+                  </dd>
+                </div>
+              </dl>
+              <p className="sync-diagnostics-note">
+                These figures describe this browser's local JSON outbox. PostgreSQL remains canonical;
+                reconnect and real-time hints trigger reconciliation rather than replacing server state.
+              </p>
+            </div>
+          </details>
+        </section>        <section className="workspace-panel" aria-labelledby="documents-title">
           <div className="workspace-heading">
             <div>
               <p className="eyebrow">Yjs collaborative text</p>
