@@ -815,8 +815,19 @@ test('shows a permanent sync failure and safely retries the same saved operation
   if (!failedOperation) {
     throw new Error('Failed operation was not persisted')
   }
-  expect(failedOperation).toMatchObject({ deliveryStatus: 'failed', lastErrorCode: 'FORBIDDEN' })
-  expect(container.textContent).toContain('Action required')
+  expect(failedOperation).toMatchObject({
+  deliveryStatus: 'failed',
+  lastErrorCode: 'FORBIDDEN',
+})
+
+await waitFor(
+  () =>
+    container.querySelector('[role="status"]')?.textContent?.includes('Action required') ?? false,
+  'Failed operation state was not rendered',
+)
+
+expect(container.textContent).toContain('Action required')
+expect(container.textContent).toContain('FORBIDDEN')
   expect(container.textContent).toContain('FORBIDDEN')
   expect(findButton('Retry failed operation').disabled).toBe(false)
   expect(api.submitOperation).toHaveBeenCalledTimes(1)

@@ -1,3 +1,4 @@
+
 import { webcrypto } from 'node:crypto'
 import { OidcBrowserClient } from './oidc.js'
 
@@ -44,16 +45,24 @@ describe('browser OIDC authorization-code flow', () => {
   })
 
   test('uses issuer discovery and PKCE, then exchanges a validated state callback', async () => {
-    const fetchImplementation = jest.fn(async (input: RequestInfo | URL) => {
-      if (String(input).includes('openid-configuration')) {
+    const fetchImplementation: jest.MockedFunction<typeof fetch> = jest.fn(
+      async (input: Parameters<typeof fetch>[0]): Promise<Response> => {
+        if (String(input).includes('openid-configuration')) {
+          return jsonResponse({
+            issuer: 'https://issuer.example.test/',
+            authorization_endpoint: 'https://issuer.example.test/authorize',
+            token_endpoint: 'https://issuer.example.test/token',
+          })
+        }
+
         return jsonResponse({
-          issuer: 'https://issuer.example.test/',
-          authorization_endpoint: 'https://issuer.example.test/authorize',
-          token_endpoint: 'https://issuer.example.test/token',
+          access_token: 'access-token',
+          token_type: 'Bearer',
+          expires_in: 300,
         })
-      }
-      return jsonResponse({ access_token: 'access-token', token_type: 'Bearer', expires_in: 300 })
-    }) as jest.MockedFunction<typeof fetch>
+      },
+    )
+
     const client = new OidcBrowserClient(
       {
         issuer: 'https://issuer.example.test/',
@@ -69,35 +78,48 @@ describe('browser OIDC authorization-code flow', () => {
     )
 
     await client.beginSignIn()
+
     const authorization = new URL(location.assign.mock.calls[0]?.[0] ?? '')
+
     expect(authorization.origin).toBe('https://issuer.example.test')
     expect(authorization.searchParams.get('response_type')).toBe('code')
     expect(authorization.searchParams.get('code_challenge_method')).toBe('S256')
     expect(authorization.searchParams.get('resource')).toBe('restate-api')
+
     const login = JSON.parse(storage.getItem('restate:oidc:pkce') ?? '{}') as {
       state: string
       verifier: string
     }
+
     expect(login.verifier.length).toBeGreaterThan(40)
+
     location.search = `?code=auth-code&state=${encodeURIComponent(login.state)}`
 
     await expect(client.completeRedirect()).resolves.toBe('access-token')
+
     expect(replaceState).toHaveBeenCalledWith({}, '', '/callback')
+
     const tokenRequest = fetchImplementation.mock.calls.find(
       ([input]) => String(input).endsWith('/token'),
     )?.[1]
+
     expect(String(tokenRequest?.body)).toContain('code_verifier=')
     expect(storage.getItem('restate:oidc:pkce')).toBeNull()
   })
 
   test('rejects a mismatched OAuth state before sending the authorization code', async () => {
-    const fetchImplementation = jest.fn(async () =>
-      jsonResponse({
+  const fetchImplementation: jest.MockedFunction<typeof fetch> = jest.fn(
+    async (input: Parameters<typeof fetch>[0]): Promise<Response> => {
+      void input
+
+      return jsonResponse({
         issuer: 'https://issuer.example.test/',
         authorization_endpoint: 'https://issuer.example.test/authorize',
         token_endpoint: 'https://issuer.example.test/token',
-      }),
-    ) as jest.MockedFunction<typeof fetch>
+      })
+    },
+  )
+
     storage.setItem(
       'restate:oidc:pkce',
       JSON.stringify({
@@ -106,31 +128,40 @@ describe('browser OIDC authorization-code flow', () => {
         redirectUri: 'https://app.example.test/callback',
       }),
     )
+
     location.search = '?code=auth-code&state=attacker'
+
     const client = new OidcBrowserClient(
       { issuer: 'https://issuer.example.test/', clientId: 'public-client' },
       { fetchImplementation, location, history: { replaceState }, storage },
     )
 
     await expect(client.completeRedirect()).rejects.toThrow('could not validate')
+
     expect(fetchImplementation).toHaveBeenCalledTimes(0)
     expect(storage.getItem('restate:oidc:pkce')).toBeNull()
   })
 
   test('rejects provider metadata that does not match the configured issuer', async () => {
-    const fetchImplementation = jest.fn(async () =>
-      jsonResponse({
+  const fetchImplementation: jest.MockedFunction<typeof fetch> = jest.fn(
+    async (input: Parameters<typeof fetch>[0]): Promise<Response> => {
+      void input
+
+      return jsonResponse({
         issuer: 'https://attacker.example.test/',
         authorization_endpoint: 'https://attacker.example.test/authorize',
         token_endpoint: 'https://attacker.example.test/token',
-      }),
-    ) as jest.MockedFunction<typeof fetch>
+      })
+    },
+  )
+
     const client = new OidcBrowserClient(
       { issuer: 'https://issuer.example.test/', clientId: 'public-client' },
       { fetchImplementation, location, history: { replaceState }, storage },
     )
 
     await expect(client.beginSignIn()).rejects.toThrow('does not match')
+
     expect(location.assign).not.toHaveBeenCalled()
   })
 })
