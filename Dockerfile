@@ -14,7 +14,15 @@ COPY . .
 ENV DATABASE_URL=postgresql://localhost:5432/restate
 RUN npm run db:generate \
   && npm run build --workspace @restate/contracts \
-  && npm run build --workspace @restate/server
+  && npm run build --workspace @restate/server \
+  && cp -a node_modules/.prisma /tmp/restate-prisma-generated \
+  && cp package-lock.json /tmp/restate-package-lock.json \
+  && npm prune --omit=dev --ignore-scripts \
+  && mkdir -p node_modules/.prisma \
+  && cp -a /tmp/restate-prisma-generated/. node_modules/.prisma/ \
+  && rm -rf /tmp/restate-prisma-generated \
+  && RESTATE_PRUNE_LOCKFILE=/tmp/restate-package-lock.json node scripts/prune-runtime-dependencies.mjs \
+  && rm -f /tmp/restate-package-lock.json
 
 FROM node:24-bookworm-slim
 WORKDIR /app
