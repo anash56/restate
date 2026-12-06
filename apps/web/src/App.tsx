@@ -193,6 +193,10 @@ export function App({
   const [retryingOperationId, setRetryingOperationId] = useState<string | null>(null)
   const [userId, setUserId] = useState('')
   const [isSigningIn, setIsSigningIn] = useState(false)
+  const [isOpeningWorkspace, setIsOpeningWorkspace] = useState(false)
+  const [isCreatingWorkspace, setIsCreatingWorkspace] = useState(false)
+  const [isCreatingDocument, setIsCreatingDocument] = useState(false)
+  const [isSavingState, setIsSavingState] = useState(false)
   const [hasAccessToken, setHasAccessToken] = useState(Boolean(suppliedApi))
   const [accessTokenRevision, setAccessTokenRevision] = useState(0)
   const [isOnline, setIsOnline] = useState(() => navigator.onLine)
@@ -549,10 +553,16 @@ export function App({
   }, [workspaceState])
 
   async function openWorkspaceById(workspaceId: string): Promise<void> {
+    const requestedWorkspaceId = workspaceId.trim()
+    if (!requestedWorkspaceId) {
+      setError('Enter a workspace ID.')
+      return
+    }
+    setIsOpeningWorkspace(true)
     setError('')
     setNotice('')
     try {
-      const cached = await getCachedWorkspace(database, workspaceId)
+      const cached = await getCachedWorkspace(database, requestedWorkspaceId)
       if (!cached) {
         if (!isOnline) {
           throw new Error('This workspace is not available offline on this device yet.')
@@ -560,31 +570,33 @@ export function App({
         if (!hasAccessToken) {
           throw new Error('Connect with an OIDC access token before loading this workspace.')
         }
-        const canonical = await services.api.getWorkspaceState(workspaceId)
+        const canonical = await services.api.getWorkspaceState(requestedWorkspaceId)
         await cacheWorkspace(database, {
-          id: workspaceId,
-          name: workspaceId,
+          id: requestedWorkspaceId,
+          name: requestedWorkspaceId,
           state: canonical.state,
           serverVersion: canonical.version,
           updatedAt: canonical.updatedAt,
         })
       }
-      if (activeWorkspaceId !== workspaceId) {
+      if (activeWorkspaceId !== requestedWorkspaceId) {
         workspaceStateRef.current = null
         stateDraftRef.current = ''
         setStateDraft('')
         setActiveYjsDocumentId(null)
       }
-      await services.store.getState().hydrate(workspaceId)
-      setActiveWorkspaceId(workspaceId)
-      setWorkspaceIdInput(workspaceId)
+      await services.store.getState().hydrate(requestedWorkspaceId)
+      setActiveWorkspaceId(requestedWorkspaceId)
+      setWorkspaceIdInput(requestedWorkspaceId)
       try {
-        window.localStorage.setItem(LAST_WORKSPACE_STORAGE_KEY, workspaceId)
+        window.localStorage.setItem(LAST_WORKSPACE_STORAGE_KEY, requestedWorkspaceId)
       } catch {
         setNotice('Workspace is open, but this browser cannot remember it for next startup.')
       }
     } catch (openError) {
       setError(errorMessage(openError))
+    } finally {
+      setIsOpeningWorkspace(false)
     }
   }
 
@@ -618,12 +630,20 @@ export function App({
 
   async function createWorkspace(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
+    const workspaceName = workspaceNameInput.trim()
+    if (!workspaceName) {
+      setError('Enter a workspace name.')
+      return
+    }
     if (!isOnline || !hasAccessToken) {
       setError('Connect to the API while online before creating a workspace.')
       return
     }
+    setIsCreatingWorkspace(true)
+    setError('')
+    setNotice('')
     try {
-      const created = await services.api.createWorkspace(workspaceNameInput, {})
+      const created = await services.api.createWorkspace(workspaceName, {})
       await cacheWorkspace(database, {
         id: created.id,
         name: created.name,
@@ -636,19 +656,29 @@ export function App({
       setWorkspaces(await services.api.listWorkspaces())
     } catch (createError) {
       setError(errorMessage(createError))
+    } finally {
+      setIsCreatingWorkspace(false)
     }
   }
 
   async function createYjsDocument(event: FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault()
+    const documentName = documentNameInput.trim()
+    if (!documentName) {
+      setError('Enter a document name.')
+      return
+    }
     if (!activeWorkspaceId || !isOnline || !hasAccessToken) {
       setError('Connect to the API while online before creating a collaborative document.')
       return
     }
+    setIsCreatingDocument(true)
+    setError('')
+    setNotice('')
     try {
       const document = await services.api.createYjsDocument(
         activeWorkspaceId,
-        documentNameInput,
+        documentName,
       )
       await cacheYjsDocuments(database, [document])
       setYjsDocuments((documents) => [...documents, document])
@@ -656,6 +686,8 @@ export function App({
       selectYjsDocument(document.id)
     } catch (createError) {
       setError(errorMessage(createError))
+    } finally {
+      setIsCreatingDocument(false)
     }
   }
 
@@ -703,9 +735,10 @@ export function App({
   }
 
   async function saveLocalEdit(): Promise<void> {
-    if (!activeWorkspaceId || !workspace) {
+    if (!activeWorkspaceId || !workspace || isSavingState) {
       return
     }
+    setIsSavingState(true)
     setError('')
     setNotice('')
     try {
@@ -722,6 +755,8 @@ export function App({
       }
     } catch (saveError) {
       setError(errorMessage(saveError))
+    } finally {
+      setIsSavingState(false)
     }
   }
 
@@ -884,6 +919,12 @@ export function App({
 
   return (
     <main className="app">
+      <a
+        className="skip-link"
+        href={workspace ? '#workspace-state-section' : hasAccessToken ? '#workspace-directory' : '#welcome-title'}
+      >
+        Skip to main content
+      </a>
       <header className="app-header">
         <div>
           <p className="eyebrow">Offline-first workspace recovery</p>
@@ -894,6 +935,7 @@ export function App({
           className={`sync-status sync-status--${statusLabel.toLowerCase().replace(/\s+/g, '-')}`}
           role="status"
           aria-live="polite"
+          aria-atomic="true"
         >
           <span className="status-dot" aria-hidden="true" />
           {statusLabel}
@@ -928,6 +970,7 @@ export function App({
                 className="welcome-sign-in"
                 onClick={() => void beginOidcSignIn()}
                 disabled={isSigningIn}
+                aria-busy={isSigningIn}
               >
                 {isSigningIn ? 'Connecting to Auth0â€¦' : 'Continue with Auth0'}
                 <span aria-hidden="true">â†’</span>
@@ -988,7 +1031,13 @@ export function App({
                   placeholder="Paste an existing workspace ID"
                   autoComplete="off"
                 />
-                <button type="submit">Open workspace</button>
+                <button
+                  type="submit"
+                  disabled={isOpeningWorkspace || !workspaceIdInput.trim()}
+                  aria-busy={isOpeningWorkspace}
+                >
+                  {isOpeningWorkspace ? 'Opening workspace...' : 'Open workspace'}
+                </button>
               </div>
             </form>
           </details>
@@ -996,7 +1045,12 @@ export function App({
       )}
 
       {hasAccessToken && (
-        <section id="workspace-directory" className="workspace-directory" aria-label="Your workspaces">
+        <section
+          id="workspace-directory"
+          className="workspace-directory"
+          aria-label="Your workspaces"
+          aria-busy={isOpeningWorkspace || isCreatingWorkspace}
+        >
           <div className="workspace-heading">
             <div>
               <p className="eyebrow">Signed in{userId ? ` as ${userId}` : ''}</p>
@@ -1011,6 +1065,8 @@ export function App({
                   <button
                     type="button"
                     className="workspace-choice"
+                    disabled={isOpeningWorkspace}
+                    aria-busy={isOpeningWorkspace}
                     onClick={() => void openWorkspaceById(item.id)}
                   >
                     <span>{item.name}</span>
@@ -1032,16 +1088,20 @@ export function App({
                 maxLength={120}
                 placeholder="e.g. Product launch, Research notesâ€¦"
               />
-              <button type="submit" disabled={!isOnline || !workspaceNameInput.trim()}>
-                Create
+              <button
+                type="submit"
+                disabled={!isOnline || !workspaceNameInput.trim() || isCreatingWorkspace}
+                aria-busy={isCreatingWorkspace}
+              >
+                {isCreatingWorkspace ? 'Creating workspace...' : 'Create'}
               </button>
             </div>
           </form>
         </section>
       )}
 
-      {error && <p className="message message--error" role="alert">{error}</p>}
-      {notice && <p className="message" role="status">{notice}</p>}
+      {error && <p className="message message--error" role="alert" aria-atomic="true">{error}</p>}
+      {notice && <p className="message" role="status" aria-live="polite" aria-atomic="true">{notice}</p>}
 
       {workspace && (
         <nav className="workspace-section-nav" aria-label="Workspace sections">
@@ -1127,7 +1187,12 @@ export function App({
             </ul>
           </section>
         )}
-        <section id="workspace-state-section" className="workspace-panel" aria-labelledby="workspace-title">
+        <section
+          id="workspace-state-section"
+          className="workspace-panel"
+          aria-labelledby="workspace-title"
+          aria-busy={isSavingState}
+        >
           <div className="workspace-heading">
             <div>
               <p className="eyebrow">Version {workspace.serverVersion}</p>
@@ -1166,8 +1231,13 @@ export function App({
             <p className="field-note">These editor changes are not saved yet.</p>
           )}
           <div className="editor-actions">
-            <button type="button" onClick={() => void saveLocalEdit()}>
-              Save locally
+            <button
+              type="button"
+              onClick={() => void saveLocalEdit()}
+              disabled={isSavingState}
+              aria-busy={isSavingState}
+            >
+              {isSavingState ? 'Saving locally...' : 'Save locally'}
             </button>
             <button
               type="button"
@@ -1263,7 +1333,12 @@ export function App({
               </p>
             </div>
           </details>
-        </section>        <section id="workspace-documents-section" className="workspace-panel" aria-labelledby="documents-title">
+        </section>        <section
+          id="workspace-documents-section"
+          className="workspace-panel"
+          aria-labelledby="documents-title"
+          aria-busy={isCreatingDocument || isYjsSaving}
+        >
           <div className="workspace-heading">
             <div>
               <p className="eyebrow">Yjs collaborative text</p>
@@ -1302,9 +1377,10 @@ export function App({
               />
               <button
                 type="submit"
-                disabled={!hasAccessToken || !isOnline || !documentNameInput.trim()}
+                disabled={!hasAccessToken || !isOnline || !documentNameInput.trim() || isCreatingDocument}
+                aria-busy={isCreatingDocument}
               >
-                Create
+                {isCreatingDocument ? 'Creating document...' : 'Create'}
               </button>
             </div>
           </form>
