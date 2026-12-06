@@ -85,7 +85,14 @@ export class OidcBrowserClient {
 
   constructor(config: OidcBrowserConfig, options: OidcBrowserClientOptions = {}) {
     this.config = config
-    this.fetchImplementation = options.fetchImplementation ?? globalThis.fetch
+    const defaultFetch: typeof fetch =
+  typeof globalThis.fetch === 'function'
+    ? globalThis.fetch.bind(globalThis)
+    : async () => {
+        throw new Error('Fetch API is unavailable in this environment.')
+      }
+
+this.fetchImplementation = options.fetchImplementation ?? defaultFetch
     this.location = options.location ?? window.location
     this.history = options.history ?? window.history
     this.storage = options.storage ?? window.sessionStorage

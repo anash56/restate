@@ -169,7 +169,8 @@ export interface FetchWorkspaceApiOptions {
 export function createWorkspaceApiClient(
   options: FetchWorkspaceApiOptions,
 ): WorkspaceApiClient {
-  const fetchImplementation = options.fetchImplementation ?? globalThis.fetch
+  const fetchImplementation =
+  options.fetchImplementation ?? globalThis.fetch.bind(globalThis)
   const timeoutMs = options.timeoutMs ?? 15_000
   const baseUrl = options.baseUrl.replace(/\/+$/, '')
 

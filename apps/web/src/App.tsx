@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
+﻿import { useCallback, useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
 import { useStore } from 'zustand'
 import {
   WorkspaceStateSchema,
@@ -142,6 +142,7 @@ export function App({
   const stateDraftRef = useRef('')
   const workspaceStateRef = useRef<JsonObject | null>(null)
   const yjsSessionRef = useRef<YjsDocumentSession | null>(null)
+  const redirectCompletionRef = useRef<Promise<string | null> | null>(null)
   const [oidcClient] = useState(
     () =>
       new OidcBrowserClient({
@@ -294,26 +295,33 @@ export function App({
   }, [accessTokenRevision, refreshWorkspaces])
 
   useEffect(() => {
-    let cancelled = false
-    void oidcClient.completeRedirect().then(
-      (token) => {
-        if (token && !cancelled) {
-          setIsSigningIn(true)
-          void installAccessToken(token)
-            .catch((authError: unknown) => setError(errorMessage(authError)))
-            .finally(() => setIsSigningIn(false))
-        }
-      },
-      (authError: unknown) => {
-        if (!cancelled) {
-          setError(errorMessage(authError))
-        }
-      },
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [installAccessToken, oidcClient])
+  let cancelled = false
+
+  if (!redirectCompletionRef.current) {
+    redirectCompletionRef.current = oidcClient.completeRedirect()
+  }
+
+  void redirectCompletionRef.current.then(
+    (token) => {
+      if (token && !cancelled) {
+        setIsSigningIn(true)
+
+        void installAccessToken(token)
+          .catch((authError: unknown) => setError(errorMessage(authError)))
+          .finally(() => setIsSigningIn(false))
+      }
+    },
+    (authError: unknown) => {
+      if (!cancelled) {
+        setError(errorMessage(authError))
+      }
+    },
+  )
+
+  return () => {
+    cancelled = true
+  }
+}, [installAccessToken, oidcClient])
 
   useEffect(() => {
     if (!activeWorkspaceId) {
@@ -854,7 +862,9 @@ export function App({
       hasUnsavedDraft = true
     }
   }
-  const statusLabel = unresolvedConflicts.length > 0
+  const statusLabel = !hasAccessToken && !workspace
+    ? 'Not connected'
+    : unresolvedConflicts.length > 0
     ? 'Conflict'
     : failedOperations.length > 0
       ? 'Action required'
@@ -890,53 +900,100 @@ export function App({
         </p>
       </header>
 
-      <section className="connection-panel" aria-label="Workspace connection">
-        <form className="workspace-form" onSubmit={(event) => void openWorkspace(event)}>
-          <label htmlFor="workspace-id">Workspace ID</label>
-          <div className="form-row">
-            <input
-              id="workspace-id"
-              value={workspaceIdInput}
-              onChange={(event) => setWorkspaceIdInput(event.target.value)}
-              placeholder="Paste an existing workspace ID"
-              autoComplete="off"
-            />
-            <button type="submit">Open workspace</button>
+      {!hasAccessToken ? (
+        <section className="welcome-hero" aria-labelledby="welcome-title">
+          <div className="welcome-copy">
+            <p className="eyebrow">YOUR WORKSPACE, WITHOUT THE RESET</p>
+            <h2 id="welcome-title">Pick up right where you left off.</h2>
+            <p className="welcome-description">
+              ReState keeps your captured workspace changes safe on this device and brings them
+              back into sync when you reconnect.
+            </p>
+            <div className="welcome-points">
+              <div><span aria-hidden="true">01</span><p><strong>Work uninterrupted</strong><small>Keep editing when your connection drops.</small></p></div>
+              <div><span aria-hidden="true">02</span><p><strong>Recover with confidence</strong><small>Your local changes are saved before sync.</small></p></div>
+              <div><span aria-hidden="true">03</span><p><strong>Continue across devices</strong><small>Reconnect and reconcile with your workspace.</small></p></div>
+            </div>
           </div>
-        </form>
-
-        <form className="token-form" onSubmit={(event) => void connectAccessToken(event)}>
-          {oidcClient.isConfigured && (
-            <button
-              type="button"
-              onClick={() => void beginOidcSignIn()}
-              disabled={isSigningIn}
-            >
-              {isSigningIn ? 'Signing in…' : 'Sign in with OIDC'}
-            </button>
-          )}
-          <label htmlFor="access-token">OIDC access token</label>
-          <div className="form-row">
-            <input
-              id="access-token"
-              type="password"
-              value={tokenInput}
-              onChange={(event) => setTokenInput(event.target.value)}
-              placeholder={hasAccessToken ? 'Connected for this session' : 'Token is not stored'}
-              autoComplete="off"
-            />
-            <button type="submit" className="button-secondary">
-              Connect
-            </button>
-            {hasAccessToken && (
-              <button type="button" className="button-secondary" onClick={disconnect}>
-                Sign out
+          <div className="welcome-auth-card">
+            <div className="welcome-symbol" aria-hidden="true">R</div>
+            <p className="eyebrow">WELCOME TO RESTATE</p>
+            <h2>Sign in to your workspace</h2>
+            <p className="welcome-auth-description">
+              Use your account to view existing workspaces or create a new one.
+            </p>
+            {oidcClient.isConfigured ? (
+              <button
+                type="button"
+                className="welcome-sign-in"
+                onClick={() => void beginOidcSignIn()}
+                disabled={isSigningIn}
+              >
+                {isSigningIn ? 'Connecting to Auth0â€¦' : 'Continue with Auth0'}
+                <span aria-hidden="true">â†’</span>
               </button>
+            ) : (
+              <p className="message message--error" role="alert">
+                Sign-in is not configured for this deployment.
+              </p>
+            )}
+            <p className="welcome-security-note">
+              Secure sign-in. Your access token stays in memory and is not saved to this device.
+            </p>
+            {(window.location.hostname === 'localhost' ||
+              window.location.hostname === '127.0.0.1') && (
+              <details className="developer-connect">
+                <summary>Developer access token</summary>
+                <form className="token-form" onSubmit={(event) => void connectAccessToken(event)}>
+                  <label htmlFor="access-token">OIDC access token</label>
+                  <div className="form-row">
+                    <input
+                      id="access-token"
+                      type="password"
+                      value={tokenInput}
+                      onChange={(event) => setTokenInput(event.target.value)}
+                      placeholder="Paste a development token"
+                      autoComplete="off"
+                    />
+                    <button type="submit" className="button-secondary">Connect</button>
+                  </div>
+                </form>
+              </details>
             )}
           </div>
-          <p className="field-note">The token remains in memory and is not written to IndexedDB.</p>
-        </form>
-      </section>
+        </section>
+      ) : (
+        <section className="connection-panel signed-in-panel" aria-label="Workspace connection">
+          <div className="account-summary">
+            <div className="account-avatar" aria-hidden="true">{userId ? userId.slice(0, 1).toUpperCase() : 'âœ“'}</div>
+            <div>
+              <p className="eyebrow">ACCOUNT CONNECTED</p>
+              <h2>Welcome back</h2>
+              <p className="account-identity">{userId || 'Your account is connected'}</p>
+            </div>
+          </div>
+          <div className="account-actions">
+            <span className="connection-indicator"><span aria-hidden="true" />{isOnline ? 'Online' : 'Offline'}</span>
+            <button type="button" className="button-secondary" onClick={disconnect}>Sign out</button>
+          </div>
+          <details className="join-workspace">
+            <summary>Open an existing workspace by ID</summary>
+            <form className="workspace-form" onSubmit={(event) => void openWorkspace(event)}>
+              <label htmlFor="workspace-id">Workspace ID</label>
+              <div className="form-row">
+                <input
+                  id="workspace-id"
+                  value={workspaceIdInput}
+                  onChange={(event) => setWorkspaceIdInput(event.target.value)}
+                  placeholder="Paste an existing workspace ID"
+                  autoComplete="off"
+                />
+                <button type="submit">Open workspace</button>
+              </div>
+            </form>
+          </details>
+        </section>
+      )}
 
       {hasAccessToken && (
         <section className="workspace-directory" aria-label="Your workspaces">
@@ -944,6 +1001,7 @@ export function App({
             <div>
               <p className="eyebrow">Signed in{userId ? ` as ${userId}` : ''}</p>
               <h2>Your workspaces</h2>
+              <p className="dashboard-subtitle">Everything you are working on, in one place.</p>
             </div>
           </div>
           {workspaces.length > 0 ? (
@@ -956,7 +1014,7 @@ export function App({
                     onClick={() => void openWorkspaceById(item.id)}
                   >
                     <span>{item.name}</span>
-                    <span className="field-note">{item.role} · v{item.version}</span>
+                    <span className="field-note">{item.role} Â· v{item.version}</span>
                   </button>
                 </li>
               ))}
@@ -972,7 +1030,7 @@ export function App({
                 value={workspaceNameInput}
                 onChange={(event) => setWorkspaceNameInput(event.target.value)}
                 maxLength={120}
-                placeholder="Workspace name"
+                placeholder="e.g. Product launch, Research notesâ€¦"
               />
               <button type="submit" disabled={!isOnline || !workspaceNameInput.trim()}>
                 Create
@@ -1010,7 +1068,7 @@ export function App({
                       <code>{operation.lastErrorCode ?? 'UNKNOWN_ERROR'}</code>
                     </div>
                     <p className="field-note">
-                      Operation {operation.operationId} Â· {operation.attemptCount} attempt(s)
+                      Operation {operation.operationId} Ã‚Â· {operation.attemptCount} attempt(s)
                     </p>
                     {serverAlreadyAccepted ? (
                       <p>
@@ -1030,7 +1088,7 @@ export function App({
                         onClick={() => void retryFailedWorkspaceOperation(operation)}
                       >
                         {retryingOperationId === operation.operationId
-                          ? 'Recoveringâ€¦'
+                          ? 'RecoveringÃ¢â‚¬Â¦'
                           : serverAlreadyAccepted
                             ? 'Reconcile committed operation'
                             : 'Retry failed operation'}
@@ -1102,7 +1160,7 @@ export function App({
                 <small>Local delivery and recovery state</small>
               </span>
               <span className="sync-diagnostics-total">
-                {syncDiagnostics.pendingOperations} pending Â· {syncDiagnostics.unresolvedConflicts} conflicts
+                {syncDiagnostics.pendingOperations} pending Ã‚Â· {syncDiagnostics.unresolvedConflicts} conflicts
               </span>
             </summary>
             <div className="sync-diagnostics-content">
@@ -1133,11 +1191,11 @@ export function App({
                     {lastSyncResult === null
                       ? 'No attempt recorded'
                       : lastSyncResult.status === 'complete'
-                        ? `Completed Â· ${lastSyncResult.submitted} submitted`
+                        ? `Completed Ã‚Â· ${lastSyncResult.submitted} submitted`
                         : lastSyncResult.status === 'retry-scheduled'
                           ? 'Retry scheduled'
                           : lastSyncResult.status === 'failed'
-                            ? `Blocked Â· ${lastSyncResult.code}`
+                            ? `Blocked Ã‚Â· ${lastSyncResult.code}`
                             : lastSyncResult.status === 'paused'
                               ? 'Paused for conflict'
                               : 'Another sync run is active'}
@@ -1244,7 +1302,7 @@ export function App({
               <div className="editor-actions">
                 <p className="field-note" role="status">
                   {isYjsSaving
-                    ? 'Saving locally…'
+                    ? 'Saving locallyâ€¦'
                     : !isOnline
                       ? 'Offline; pending updates will sync when reconnected.'
                       : hasAccessToken
@@ -1271,11 +1329,14 @@ export function App({
         </section>
         </>
       ) : (
-        <section className="empty-state">
-          <h2>Open a workspace</h2>
+        <section className="empty-state workspace-empty-state">
+          <div className="empty-state-symbol" aria-hidden="true">âœ¦</div>
+          <p className="eyebrow">YOUR WORKSPACE</p>
+          <h2>{workspaces.length === 0 ? 'Create your first workspace' : 'Choose a workspace to continue'}</h2>
           <p>
-            Open a workspace already cached on this device, or connect and enter its ID to load
-            its current state.
+            {workspaces.length === 0
+              ? 'Give your work a home. Create a workspace above and ReState will keep its captured changes safe on this device.'
+              : 'Select one of your workspaces above, or open an existing workspace using its ID.'}
           </p>
         </section>
       )}
@@ -1304,7 +1365,7 @@ export function App({
               {conflict.serverState ? (
                 <pre>{JSON.stringify(conflict.serverState, null, 2)}</pre>
               ) : (
-                <p className="field-note">Waiting for the current server candidateâ€¦</p>
+                <p className="field-note">Waiting for the current server candidateÃ¢â‚¬Â¦</p>
               )}
             </div>
             <div>
@@ -1336,7 +1397,7 @@ export function App({
               disabled={!isOnline || !hasAccessToken || !conflict.serverState || resolvingConflictId !== null || refreshingConflictId !== null}
               onClick={() => void resolveWorkspaceConflict(conflict)}
             >
-              {resolvingConflictId === conflict.operationId ? 'Resolvingâ€¦' : 'Save merged version and resume sync'}
+              {resolvingConflictId === conflict.operationId ? 'ResolvingÃ¢â‚¬Â¦' : 'Save merged version and resume sync'}
             </button>
             <button
               type="button"
