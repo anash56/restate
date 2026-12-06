@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
 import { useStore } from 'zustand'
 import {
   WorkspaceStateSchema,
@@ -996,7 +996,7 @@ export function App({
       )}
 
       {hasAccessToken && (
-        <section className="workspace-directory" aria-label="Your workspaces">
+        <section id="workspace-directory" className="workspace-directory" aria-label="Your workspaces">
           <div className="workspace-heading">
             <div>
               <p className="eyebrow">Signed in{userId ? ` as ${userId}` : ''}</p>
@@ -1043,10 +1043,37 @@ export function App({
       {error && <p className="message message--error" role="alert">{error}</p>}
       {notice && <p className="message" role="status">{notice}</p>}
 
+      {workspace && (
+        <nav className="workspace-section-nav" aria-label="Workspace sections">
+          <div className="workspace-nav-context">
+            <span className="workspace-nav-kicker">CURRENT WORKSPACE</span>
+            <strong title={workspace.name}>{workspace.name}</strong>
+            <span className="workspace-nav-version">Version {workspace.serverVersion}</span>
+          </div>
+          <div className="workspace-nav-links">
+            <a href={hasAccessToken ? '#workspace-directory' : '#workspace-state-section'}>Workspaces</a>
+            <a href="#workspace-state-section">State</a>
+            <a href="#workspace-documents-section">Documents</a>
+            <a
+              href={
+                failedOperations.length > 0
+                  ? '#workspace-failures-section'
+                  : unresolvedConflicts.length > 0
+                    ? '#workspace-conflicts-section'
+                    : '#workspace-advanced-section'
+              }
+            >
+              Recovery
+            </a>
+            <a href="#workspace-advanced-section">Diagnostics</a>
+          </div>
+        </nav>
+      )}
+
       {workspace ? (
         <>
         {failedOperations.length > 0 && (
-          <section className="failure-panel" aria-labelledby="failed-operations-title" role="region">
+          <section id="workspace-failures-section" className="failure-panel" aria-labelledby="failed-operations-title" role="region">
             <p className="eyebrow">Action required</p>
             <h2 id="failed-operations-title">Some changes need your attention</h2>
             <p>
@@ -1100,7 +1127,7 @@ export function App({
             </ul>
           </section>
         )}
-        <section className="workspace-panel" aria-labelledby="workspace-title">
+        <section id="workspace-state-section" className="workspace-panel" aria-labelledby="workspace-title">
           <div className="workspace-heading">
             <div>
               <p className="eyebrow">Version {workspace.serverVersion}</p>
@@ -1152,7 +1179,7 @@ export function App({
             </button>
           </div>
         </section>
-        <section className="sync-diagnostics-panel" aria-labelledby="sync-diagnostics-title">
+        <section id="workspace-advanced-section" className="sync-diagnostics-panel" aria-labelledby="sync-diagnostics-title">
           <details>
             <summary className="sync-diagnostics-summary">
               <span>
@@ -1236,7 +1263,7 @@ export function App({
               </p>
             </div>
           </details>
-        </section>        <section className="workspace-panel" aria-labelledby="documents-title">
+        </section>        <section id="workspace-documents-section" className="workspace-panel" aria-labelledby="documents-title">
           <div className="workspace-heading">
             <div>
               <p className="eyebrow">Yjs collaborative text</p>
@@ -1341,8 +1368,9 @@ export function App({
         </section>
       )}
 
-      {unresolvedConflicts.map((conflict) => (
+      {unresolvedConflicts.map((conflict, index) => (
         <section
+          id={index === 0 ? "workspace-conflicts-section" : undefined}
           className="conflict-panel"
           key={conflict.operationId}
           aria-labelledby={`conflict-${conflict.operationId}`}
