@@ -1,3 +1,11 @@
+/// <reference types="node" />
+import {
+  afterEach,
+  beforeEach,
+  expect,
+  jest as jestRuntime,
+  test,
+} from '@jest/globals'
 import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { randomUUID } from 'node:crypto'
@@ -25,30 +33,51 @@ import type {
   WorkspaceApiClient,
 } from './api/client.js'
 import { WorkspaceApiError } from './api/client.js'
+import type { Mock } from 'jest-mock'
 import App from './App.js'
 
 interface ApiFixture extends WorkspaceApiClient {
   server: { state: JsonObject; version: number }
-  getIdentity: jest.Mock<Promise<{ userId: string }>, []>
-  listWorkspaces: jest.Mock<Promise<WorkspaceMetadata[]>, []>
-  createWorkspace: jest.Mock<
-    Promise<{ id: string; name: string; version: number; state: JsonObject; updatedAt: number }>,
-    [string, JsonObject?]
+  getIdentity: Mock<() => Promise<{ userId: string }>>
+  listWorkspaces: Mock<() => Promise<WorkspaceMetadata[]>>
+  createWorkspace: Mock<
+    (name: string, initialState?: JsonObject) => Promise<{
+      id: string
+      name: string
+      version: number
+      state: JsonObject
+      updatedAt: number
+    }>
   >
-  getWorkspaceState: jest.Mock<Promise<CanonicalWorkspace>, [string]>
-  submitOperation: jest.Mock<
-    Promise<RemoteOperationOutcome>,
-    [string, { operationId: string; baseVersion: number; changes: JsonChange[] }]
+  getWorkspaceState: Mock<(id: string) => Promise<CanonicalWorkspace>>
+  submitOperation: Mock<
+    (
+      workspaceId: string,
+      operation: {
+        operationId: string
+        baseVersion: number
+        changes: JsonChange[]
+      },
+    ) => Promise<RemoteOperationOutcome>
   >
-  listYjsDocuments: jest.Mock<Promise<YjsDocumentMetadata[]>, [string]>
-  createYjsDocument: jest.Mock<Promise<YjsDocumentMetadata>, [string, string]>
-  synchronizeYjsDocument: jest.Mock<
-    Promise<YjsSyncResponse>,
-    [string, string, string]
+  listYjsDocuments: Mock<(workspaceId: string) => Promise<YjsDocumentMetadata[]>>
+  createYjsDocument: Mock<
+    (workspaceId: string, name: string) => Promise<YjsDocumentMetadata>
   >
-  submitYjsUpdate: jest.Mock<
-    Promise<YjsUpdateReceipt>,
-    [string, string, string, Uint8Array]
+  synchronizeYjsDocument: Mock<
+    (
+      workspaceId: string,
+      documentId: string,
+      stateVector: string,
+    ) => Promise<YjsSyncResponse>
+  >
+  submitYjsUpdate: Mock<
+    (
+      workspaceId: string,
+      documentId: string,
+      clientUpdateId: string,
+      update: Uint8Array,
+    ) => Promise<YjsUpdateReceipt>
   >
 }
 
@@ -77,13 +106,13 @@ function createApiFixture(state: JsonObject = initialState): ApiFixture {
     sequence: number
     receipts: Map<string, number>
   }>()
-  const getWorkspaceState = jest.fn(async (id: string): Promise<CanonicalWorkspace> => ({
+  const getWorkspaceState = jestRuntime.fn(async (id: string): Promise<CanonicalWorkspace> => ({
     workspaceId: id,
     version: server.version,
     state: JSON.parse(JSON.stringify(server.state)) as JsonObject,
     updatedAt: Date.now(),
   }))
-  const submitOperation = jest.fn(
+  const submitOperation = jestRuntime.fn(
     async (
       id: string,
       operation: { operationId: string; baseVersion: number; changes: JsonChange[] },
@@ -99,9 +128,9 @@ function createApiFixture(state: JsonObject = initialState): ApiFixture {
       }
     },
   )
-  const getIdentity = jest.fn(async (): Promise<{ userId: string }> => ({ userId: 'test-user' }))
-  const listWorkspaces = jest.fn(async (): Promise<WorkspaceMetadata[]> => workspaces)
-  const createWorkspace = jest.fn(async (name: string, initialState: JsonObject = {}) => ({
+  const getIdentity = jestRuntime.fn(async (): Promise<{ userId: string }> => ({ userId: 'test-user' }))
+  const listWorkspaces = jestRuntime.fn(async (): Promise<WorkspaceMetadata[]> => workspaces)
+  const createWorkspace = jestRuntime.fn(async (name: string, initialState: JsonObject = {}) => ({
     id: randomUUID(),
     name,
     version: 1,
@@ -127,12 +156,12 @@ function createApiFixture(state: JsonObject = initialState): ApiFixture {
     server.version = workspace.version
     return workspace
   })
-  const listYjsDocuments = jest.fn(async (workspaceId: string) =>
+  const listYjsDocuments = jestRuntime.fn(async (workspaceId: string) =>
     [...yjsDocuments.values()]
       .filter(({ metadata }) => metadata.workspaceId === workspaceId)
       .map(({ metadata, sequence }) => ({ ...metadata, latestSequence: sequence })),
   )
-  const createYjsDocument = jest.fn(async (workspaceId: string, name: string) => {
+  const createYjsDocument = jestRuntime.fn(async (workspaceId: string, name: string) => {
     const metadata: YjsDocumentMetadata = {
       id: randomUUID(),
       workspaceId,
@@ -148,7 +177,7 @@ function createApiFixture(state: JsonObject = initialState): ApiFixture {
     })
     return metadata
   })
-  const synchronizeYjsDocument = jest.fn(
+  const synchronizeYjsDocument = jestRuntime.fn(
     async (_workspaceId: string, documentId: string, stateVector: string) => {
       const current = yjsDocuments.get(documentId)
       if (!current) {
@@ -166,7 +195,7 @@ function createApiFixture(state: JsonObject = initialState): ApiFixture {
       }
     },
   )
-  const submitYjsUpdate = jest.fn(async (
+  const submitYjsUpdate = jestRuntime.fn(async (
     _workspaceId: string,
     documentId: string,
     clientUpdateId: string,
@@ -228,12 +257,15 @@ async function seedWorkspace(
 async function renderApp(properties: {
   api: WorkspaceApiClient
   initialWorkspaceId?: string
+  initialPath?: string
 }): Promise<void> {
+  const { initialPath = '/', ...appProperties } = properties
+  window.history.replaceState({}, '', initialPath)
   container = document.createElement('div')
   document.body.append(container)
   root = createRoot(container)
   await act(async () => {
-    root.render(createElement(App, { database, ...properties }))
+    root.render(createElement(App, { database, ...appProperties }))
     await new Promise((resolve) => setTimeout(resolve, 0))
   })
 }
@@ -852,4 +884,33 @@ expect(container.textContent).toContain('FORBIDDEN')
   })
   expect(container.textContent).toContain('The saved operation was recovered and synchronized.')
   expect(container.querySelector('.failure-panel')).toBeNull()
+})
+
+test('supports direct authenticated routes and in-app navigation', async () => {
+  const api = createApiFixture()
+  await renderApp({ api, initialPath: '/app/account' })
+
+  await waitFor(
+    () => window.location.pathname === '/app/account' &&
+      container.querySelector('.account-page-card') !== null,
+    'The account route did not render',
+  )
+
+  const workspacesLink = Array.from(container.querySelectorAll<HTMLAnchorElement>('a')).find(
+    (link) => link.getAttribute('href') === '/app/workspaces',
+  )
+  if (!workspacesLink) {
+    throw new Error('The workspace navigation link was not rendered')
+  }
+
+  await act(async () => {
+    workspacesLink.click()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+  })
+  await waitFor(
+    () => window.location.pathname === '/app/workspaces' &&
+      container.querySelector('.workspace-directory') !== null,
+    'The workspace directory route did not render after navigation',
+  )
+  expect(container.textContent).toContain('All workspaces')
 })

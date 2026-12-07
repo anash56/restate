@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
+﻿import { useCallback, useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
+import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { useStore } from 'zustand'
 import {
   WorkspaceStateSchema,
@@ -30,9 +31,11 @@ import { YjsDocumentSession } from './sync/yjs-document.js'
 import { OidcBrowserClient } from './auth/oidc.js'
 import { createWorkspaceStore } from './state/workspace-store.js'
 import './App.css'
+import './styles/product-shell.css'
 
 const LAST_WORKSPACE_STORAGE_KEY = 'restate:last-workspace'
 const LAST_YJS_DOCUMENT_STORAGE_PREFIX = 'restate:last-yjs-document:'
+const POST_LOGIN_PATH_STORAGE_KEY = 'restate:post-login-path'
 
 interface AppProps {
   database?: ReStateDatabase
@@ -129,11 +132,20 @@ function isSocketTransport(value: string): value is 'websocket' | 'polling' {
   return value === 'websocket' || value === 'polling'
 }
 
-export function App({
+function safePostLoginPath(value: string | null): string {
+  if (!value || !value.startsWith('/app/') || value.startsWith('//') || value.includes('\\')) {
+    return '/app/dashboard'
+  }
+  return value
+}
+
+function WorkspaceApplication({
   database = localDatabase,
   api: suppliedApi,
   initialWorkspaceId,
 }: AppProps): JSX.Element {
+  const location = useLocation()
+  const navigate = useNavigate()
   const accessTokenRef = useRef('')
   const syncInFlight = useRef(false)
   const syncRequestedAgain = useRef(false)
@@ -143,11 +155,14 @@ export function App({
   const workspaceStateRef = useRef<JsonObject | null>(null)
   const yjsSessionRef = useRef<YjsDocumentSession | null>(null)
   const redirectCompletionRef = useRef<Promise<string | null> | null>(null)
+  const redirectHandledRef = useRef(false)
+  const openWorkspaceByIdRef = useRef<((workspaceId: string) => Promise<void>) | null>(null)
   const [oidcClient] = useState(
     () =>
       new OidcBrowserClient({
         issuer: getMetaValue('restate-oidc-issuer'),
         clientId: getMetaValue('restate-oidc-client-id'),
+        redirectUri: `${window.location.origin}/`,
         ...(getMetaValue('restate-oidc-resource')
           ? { resource: getMetaValue('restate-oidc-resource') }
           : {}),
@@ -215,12 +230,20 @@ export function App({
       setUserId(identity.userId)
       setHasAccessToken(true)
       setAccessTokenRevision((revision) => revision + 1)
+      let returnTo = '/app/dashboard'
+      try {
+        returnTo = safePostLoginPath(window.sessionStorage.getItem(POST_LOGIN_PATH_STORAGE_KEY))
+        window.sessionStorage.removeItem(POST_LOGIN_PATH_STORAGE_KEY)
+      } catch {
+        returnTo = '/app/dashboard'
+      }
+      navigate(returnTo, { replace: true })
     } catch (installError) {
       accessTokenRef.current = previousToken
       setHasAccessToken(Boolean(previousToken) || Boolean(suppliedApi))
       throw installError
     }
-  }, [services.api, suppliedApi])
+  }, [services.api, suppliedApi, navigate])
 
   const synchronize = useCallback(
     async function runSync(workspaceId: string): Promise<void> {
@@ -307,17 +330,23 @@ export function App({
 
   void redirectCompletionRef.current.then(
     (token) => {
-      if (token && !cancelled) {
+      if (token && !cancelled && !redirectHandledRef.current) {
+        redirectHandledRef.current = true
         setIsSigningIn(true)
 
         void installAccessToken(token)
-          .catch((authError: unknown) => setError(errorMessage(authError)))
+          .catch((authError: unknown) => {
+            setError(errorMessage(authError))
+            navigate('/login', { replace: true })
+          })
           .finally(() => setIsSigningIn(false))
       }
     },
     (authError: unknown) => {
-      if (!cancelled) {
+      if (!cancelled && !redirectHandledRef.current) {
+        redirectHandledRef.current = true
         setError(errorMessage(authError))
+        navigate('/login', { replace: true })
       }
     },
   )
@@ -325,7 +354,7 @@ export function App({
   return () => {
     cancelled = true
   }
-}, [installAccessToken, oidcClient])
+}, [installAccessToken, navigate, oidcClient])
 
   useEffect(() => {
     if (!activeWorkspaceId) {
@@ -471,6 +500,10 @@ export function App({
       return
     }
     startupStarted.current = true
+    const isDirectWorkspaceRoute = /^\/app\/workspaces\/[^/]+\/?$/.test(window.location.pathname)
+    if (isDirectWorkspaceRoute && !initialWorkspaceId) {
+      return
+    }
     const workspaceId =
       initialWorkspaceId ?? window.localStorage.getItem(LAST_WORKSPACE_STORAGE_KEY) ?? ''
     if (!workspaceId) {
@@ -484,8 +517,12 @@ export function App({
       }
       await services.store.getState().hydrate(workspaceId)
       setActiveWorkspaceId(workspaceId)
+
+      navigate(`/app/workspaces/${encodeURIComponent(workspaceId)}`, {
+        replace: true,
+      })
     })().catch((loadError: unknown) => setError(errorMessage(loadError)))
-  }, [database, initialWorkspaceId, services.store])
+  }, [database, initialWorkspaceId, services.store, navigate])
 
   useEffect(() => {
     if (activeWorkspaceId) {
@@ -588,6 +625,7 @@ export function App({
       await services.store.getState().hydrate(requestedWorkspaceId)
       setActiveWorkspaceId(requestedWorkspaceId)
       setWorkspaceIdInput(requestedWorkspaceId)
+      navigate(`/app/workspaces/${encodeURIComponent(requestedWorkspaceId)}`)
       try {
         window.localStorage.setItem(LAST_WORKSPACE_STORAGE_KEY, requestedWorkspaceId)
       } catch {
@@ -732,6 +770,7 @@ export function App({
     setWorkspaces([])
     setUserId('')
     setNotice('Signed out. Workspace and document edits remain saved on this device.')
+    navigate('/', { replace: true })
   }
 
   async function saveLocalEdit(): Promise<void> {
@@ -897,6 +936,55 @@ export function App({
       hasUnsavedDraft = true
     }
   }
+  const pathname = location.pathname.replace(/\/+$/, '') || '/'
+  const isAuthCallback = pathname === '/' && (
+    new URLSearchParams(location.search).has('code') ||
+    new URLSearchParams(location.search).has('error')
+  )
+  const isAuthenticated = hasAccessToken || Boolean(suppliedApi)
+  const workspaceRouteMatch = pathname.match(/^\/app\/workspaces\/([^/]+)$/)
+  let routeWorkspaceId: string | null = null
+  if (workspaceRouteMatch?.[1]) {
+    try {
+      routeWorkspaceId = decodeURIComponent(workspaceRouteMatch[1])
+    } catch {
+      routeWorkspaceId = null
+    }
+  }
+  const isLandingRoute = pathname === '/' && !isAuthenticated && !isAuthCallback
+  const isLoginRoute = pathname === '/login' && !isAuthenticated
+  const isAppRoute = pathname === '/app' || pathname.startsWith('/app/')
+  const isDashboardRoute = pathname === '/app' || pathname === '/app/dashboard' ||
+    (isAuthenticated && (pathname === '/' || pathname === '/login'))
+  const isWorkspacesRoute = pathname === '/app/workspaces'
+  const isWorkspaceDetailRoute = routeWorkspaceId !== null
+  const isAccountRoute = pathname === '/app/account'
+  const isWorkspaceListRoute = isDashboardRoute || isWorkspacesRoute
+  const routeWorkspace = workspace && activeWorkspaceId === routeWorkspaceId ? workspace : null
+
+  useEffect(() => {
+    if (!isAuthenticated && isAppRoute) {
+      try {
+        window.sessionStorage.setItem(POST_LOGIN_PATH_STORAGE_KEY, pathname)
+      } catch {
+        // The default post-login destination is still available without session storage.
+      }
+      navigate('/login', { replace: true })
+    } else if (isAuthenticated && (pathname === '/' || pathname === '/login' || pathname === '/app')) {
+      navigate('/app/dashboard', { replace: true })
+    }
+  }, [isAppRoute, isAuthenticated, navigate, pathname])
+
+  useEffect(() => {
+    openWorkspaceByIdRef.current = openWorkspaceById
+  })
+
+  useEffect(() => {
+    if (isAuthenticated && routeWorkspaceId && activeWorkspaceId !== routeWorkspaceId) {
+      void openWorkspaceByIdRef.current?.(routeWorkspaceId)
+    }
+  }, [activeWorkspaceId, isAuthenticated, routeWorkspaceId])
+
   const statusLabel = !hasAccessToken && !workspace
     ? 'Not connected'
     : unresolvedConflicts.length > 0
@@ -917,53 +1005,65 @@ export function App({
               ? 'Synced'
               : 'Saved locally'
 
-  return (
-    <main className="app">
-      <a
-        className="skip-link"
-        href={workspace ? '#workspace-state-section' : hasAccessToken ? '#workspace-directory' : '#welcome-title'}
-      >
-        Skip to main content
-      </a>
-      <header className="app-header">
-        <div>
-          <p className="eyebrow">Offline-first workspace recovery</p>
-          <h1>ReState</h1>
-          <p>Changes are saved on this device before synchronization.</p>
-        </div>
-        <p
-          className={`sync-status sync-status--${statusLabel.toLowerCase().replace(/\s+/g, '-')}`}
-          role="status"
-          aria-live="polite"
-          aria-atomic="true"
-        >
-          <span className="status-dot" aria-hidden="true" />
-          {statusLabel}
-        </p>
-      </header>
-
-      {!hasAccessToken ? (
-        <section className="welcome-hero" aria-labelledby="welcome-title">
-          <div className="welcome-copy">
-            <p className="eyebrow">YOUR WORKSPACE, WITHOUT THE RESET</p>
-            <h2 id="welcome-title">Pick up right where you left off.</h2>
-            <p className="welcome-description">
-              ReState keeps your captured workspace changes safe on this device and brings them
-              back into sync when you reconnect.
-            </p>
-            <div className="welcome-points">
-              <div><span aria-hidden="true">01</span><p><strong>Work uninterrupted</strong><small>Keep editing when your connection drops.</small></p></div>
-              <div><span aria-hidden="true">02</span><p><strong>Recover with confidence</strong><small>Your local changes are saved before sync.</small></p></div>
-              <div><span aria-hidden="true">03</span><p><strong>Continue across devices</strong><small>Reconnect and reconcile with your workspace.</small></p></div>
+  const applicationView = (
+    <div className="restate-root">
+      {isLandingRoute && (
+        <div className="marketing-page">
+          <header className="marketing-header">
+            <Link className="brand-lockup" to="/" aria-label="ReState home">
+              <span className="brand-mark">R</span>
+              <span>ReState</span>
+            </Link>
+            <nav aria-label="Main navigation">
+              <a href="#how-it-works">How it works</a>
+              <a href="#why-restate">Why ReState</a>
+            </nav>
+            <Link className="button-secondary marketing-sign-in" to="/login">Sign in</Link>
+          </header>
+          <section className="marketing-hero">
+            <div className="marketing-hero-copy">
+              <p className="eyebrow">YOUR WORK, READY WHEN YOU ARE</p>
+              <h1>Pick up right where you left off.</h1>
+              <p className="marketing-lede">
+                ReState helps protect the work you capture, keep it available on this device,
+                and bring your changes back together when you reconnect.
+              </p>
+              <div className="marketing-actions">
+                <Link className="primary-link" to="/login">Get started <span aria-hidden="true">→</span></Link>
+                <a className="text-link" href="#how-it-works">See how it works</a>
+              </div>
+              <p className="marketing-trust-note">Your changes stay on this device while you work offline.</p>
             </div>
-          </div>
-          <div className="welcome-auth-card">
+            <div className="product-preview" aria-label="Illustration of a saved workspace">
+              <div className="preview-window-top"><span></span><span></span><span></span><small>Workspace</small></div>
+              <div className="preview-workspace-head"><div><span className="preview-kicker">MY WORKSPACE</span><strong>Product launch</strong></div><span className="preview-state"><i></i> Saved on this device</span></div>
+              <div className="preview-card-row"><div className="preview-card"><span>LAST SAVED</span><strong>Just now</strong><small>Your latest changes are here</small></div><div className="preview-card"><span>CONNECTION</span><strong>Offline</strong><small>You can keep working</small></div></div>
+              <div className="preview-document"><span className="preview-document-icon">▤</span><div><strong>Launch checklist</strong><small>Shared document · Updated locally</small></div><span className="preview-check">✓</span></div>
+              <div className="preview-sync-line"><span></span><p>Changes will sync when you're back online</p></div>
+            </div>
+          </section>
+          <section className="marketing-benefits" id="why-restate">
+            <div><span className="benefit-icon">01</span><h2>Keep moving</h2><p>Continue working when your connection drops. Your captured changes remain available on this device.</p></div>
+            <div><span className="benefit-icon">02</span><h2>Recover confidently</h2><p>Return to your workspace with local changes preserved and ready to reconcile.</p></div>
+            <div><span className="benefit-icon">03</span><h2>Work together</h2><p>Collaborate on shared documents and bring updates together when you're connected.</p></div>
+          </section>
+          <section className="marketing-how" id="how-it-works">
+            <div><p className="eyebrow">A CALMER WAY TO CONTINUE</p><h2>Your work doesn't have to stop when your connection does.</h2></div>
+            <p>Capture the workspace data you need, keep working locally, and reconnect when you're ready. ReState helps reconcile the changes instead of making you start over.</p>
+          </section>
+          <footer className="marketing-footer"><span className="brand-lockup"><span className="brand-mark">R</span><span>ReState</span></span><span>Keep your work moving.</span></footer>
+        </div>
+      )}
+
+      {isLoginRoute && (
+        <div className="login-page">
+          <header className="login-header"><Link className="brand-lockup" to="/"><span className="brand-mark">R</span><span>ReState</span></Link><Link to="/" className="text-link">Back to home</Link></header>
+          <main className="login-card">
             <div className="welcome-symbol" aria-hidden="true">R</div>
-            <p className="eyebrow">WELCOME TO RESTATE</p>
-            <h2>Sign in to your workspace</h2>
-            <p className="welcome-auth-description">
-              Use your account to view existing workspaces or create a new one.
-            </p>
+            <p className="eyebrow">WELCOME BACK</p>
+            <h1>Sign in to continue</h1>
+            <p className="login-description">Access your workspaces and pick up where you left off.</p>
+            {error && <p className="message message--error" role="alert">{error}</p>}
             {oidcClient.isConfigured ? (
               <button
                 type="button"
@@ -976,86 +1076,108 @@ export function App({
                 <span aria-hidden="true">â†’</span>
               </button>
             ) : (
-              <p className="message message--error" role="alert">
-                Sign-in is not configured for this deployment.
-              </p>
+              <p className="message message--error" role="alert">Sign-in is not configured for this deployment.</p>
             )}
-            <p className="welcome-security-note">
-              Secure sign-in. Your access token stays in memory and is not saved to this device.
-            </p>
-            {(window.location.hostname === 'localhost' ||
-              window.location.hostname === '127.0.0.1') && (
+            <p className="welcome-security-note">Your access stays protected and is kept in memory for this session.</p>
+            {(window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') && (
               <details className="developer-connect">
-                <summary>Developer access token</summary>
+                <summary>Developer sign-in</summary>
                 <form className="token-form" onSubmit={(event) => void connectAccessToken(event)}>
-                  <label htmlFor="access-token">OIDC access token</label>
+                  <label htmlFor="access-token">Development access token</label>
                   <div className="form-row">
-                    <input
-                      id="access-token"
-                      type="password"
-                      value={tokenInput}
-                      onChange={(event) => setTokenInput(event.target.value)}
-                      placeholder="Paste a development token"
-                      autoComplete="off"
-                    />
-                    <button type="submit" className="button-secondary">Connect</button>
+                    <input id="access-token" type="password" value={tokenInput} onChange={(event) => setTokenInput(event.target.value)} placeholder="Paste a development token" autoComplete="off" />
+                    <button type="submit" className="button-secondary">Continue</button>
                   </div>
                 </form>
               </details>
             )}
-          </div>
-        </section>
-      ) : (
-        <section className="connection-panel signed-in-panel" aria-label="Workspace connection">
-          <div className="account-summary">
-            <div className="account-avatar" aria-hidden="true">{userId ? userId.slice(0, 1).toUpperCase() : 'âœ“'}</div>
-            <div>
-              <p className="eyebrow">ACCOUNT CONNECTED</p>
-              <h2>Welcome back</h2>
-              <p className="account-identity">{userId || 'Your account is connected'}</p>
-            </div>
-          </div>
-          <div className="account-actions">
-            <span className="connection-indicator"><span aria-hidden="true" />{isOnline ? 'Online' : 'Offline'}</span>
-            <button type="button" className="button-secondary" onClick={disconnect}>Sign out</button>
-          </div>
-          <details className="join-workspace">
-            <summary>Open an existing workspace by ID</summary>
-            <form className="workspace-form" onSubmit={(event) => void openWorkspace(event)}>
-              <label htmlFor="workspace-id">Workspace ID</label>
-              <div className="form-row">
-                <input
-                  id="workspace-id"
-                  value={workspaceIdInput}
-                  onChange={(event) => setWorkspaceIdInput(event.target.value)}
-                  placeholder="Paste an existing workspace ID"
-                  autoComplete="off"
-                />
-                <button
-                  type="submit"
-                  disabled={isOpeningWorkspace || !workspaceIdInput.trim()}
-                  aria-busy={isOpeningWorkspace}
-                >
-                  {isOpeningWorkspace ? 'Opening workspace...' : 'Open workspace'}
-                </button>
-              </div>
-            </form>
-          </details>
-        </section>
+          </main>
+          <p className="login-footnote">By continuing, you will be securely redirected to sign in.</p>
+        </div>
       )}
 
-      {hasAccessToken && (
+      {!isLandingRoute && !isLoginRoute && !isAppRoute && !isAuthenticated && pathname !== '/' && pathname !== '/login' && (
+        <div className="login-page">
+          <header className="login-header"><Link className="brand-lockup" to="/"><span className="brand-mark">R</span><span>ReState</span></Link></header>
+          <main className="login-card not-found-card">
+            <p className="eyebrow">PAGE NOT FOUND</p>
+            <h1>We couldn't find that page.</h1>
+            <p className="login-description">The address may be incorrect or the page may have moved.</p>
+            <Link className="primary-link" to="/">Go to ReState home</Link>
+          </main>
+        </div>
+      )}
+
+      {!isAuthenticated && isAuthCallback && (
+        <div className="route-redirect" role="status" aria-live="polite">
+          <span className="loading-spinner" aria-hidden="true"></span>
+          <p>Finishing sign in...</p>
+        </div>
+      )}
+
+      {!isAuthenticated && isAppRoute && (
+        <div className="route-redirect" role="status"><span className="loading-spinner"></span><p>Taking you to sign in...</p></div>
+      )}
+
+      {isAuthenticated && (
+        <div className="product-shell">
+          <a className="skip-link" href="#main-content">Skip to main content</a>
+          <aside className="product-sidebar">
+            <Link className="brand-lockup sidebar-brand" to="/app/dashboard"><span className="brand-mark">R</span><span>ReState</span></Link>
+            <div className="sidebar-section-label">WORKSPACE</div>
+            <nav className="sidebar-nav" aria-label="Main navigation">
+              <Link className={`sidebar-link ${isDashboardRoute ? 'is-active' : ''}`} aria-current={isDashboardRoute ? 'page' : undefined} to="/app/dashboard"><span className="sidebar-icon">⌂</span><span>Overview</span></Link>
+              <Link className={`sidebar-link ${isWorkspacesRoute || isWorkspaceDetailRoute ? 'is-active' : ''}`} aria-current={isWorkspacesRoute || isWorkspaceDetailRoute ? 'page' : undefined} to="/app/workspaces"><span className="sidebar-icon">▦</span><span>Workspaces</span></Link>
+            </nav>
+            <div className="sidebar-bottom">
+              <div className="sidebar-presence"><span className={`presence-dot ${isOnline ? 'is-online' : 'is-offline'}`}></span><span>{isOnline ? 'Connected' : 'Working offline'}</span></div>
+              <Link className={`sidebar-link ${isAccountRoute ? 'is-active' : ''}`} aria-current={isAccountRoute ? 'page' : undefined} to="/app/account"><span className="sidebar-icon">◉</span><span>Account</span></Link>
+              <button className="sidebar-signout" type="button" onClick={disconnect}>Sign out</button>
+            </div>
+          </aside>
+          <div className="product-main">
+            <header className="product-topbar">
+              <div className="topbar-breadcrumb">
+                <span>ReState</span>
+                <span aria-hidden="true">/</span>
+                <strong>{isDashboardRoute ? 'Overview' : isWorkspacesRoute ? 'Workspaces' : isAccountRoute ? 'Account' : workspace?.name ?? 'Workspace'}</strong>
+              </div>
+              <div className="topbar-status" role="status" aria-live="polite"><span className="status-dot"></span><span>{statusLabel}</span></div>
+              <div className="topbar-account"><span className="account-avatar" aria-hidden="true">{userId ? userId.slice(0, 1).toUpperCase() : 'R'}</span><span>My account</span></div>
+            </header>
+            <main className="product-content" id="main-content">
+              {error && <p className="message message--error" role="alert" aria-atomic="true">{error}</p>}
+              {notice && <p className="message" role="status" aria-live="polite" aria-atomic="true">{notice}</p>}
+
+              {isDashboardRoute && (
+                <>
+                  <section className="page-intro dashboard-intro">
+                    <div><p className="eyebrow">YOUR WORKSPACE, AT A GLANCE</p><h1>Welcome back</h1><p>Everything you need to pick up where you left off.</p></div>
+                    <Link className="primary-link" to="/app/workspaces">View workspaces <span aria-hidden="true">→</span></Link>
+                  </section>
+                  <div className="dashboard-metrics">
+                    <article><span>Workspaces</span><strong>{workspaces.length}</strong><small>Available to you</small></article>
+                    <article><span>Pending changes</span><strong>{outbox.filter((operation) => operation.deliveryStatus !== 'acknowledged').length}</strong><small>Saved on this device</small></article>
+                    <article><span>Connection</span><strong>{isOnline ? 'Online' : 'Offline'}</strong><small>{isOnline ? 'Ready to synchronize' : 'You can keep working'}</small></article>
+                  </div>
+                </>
+              )}
+
+              {isWorkspacesRoute && (
+                <section className="page-intro"><div><p className="eyebrow">YOUR PROJECTS AND WORK</p><h1>Workspaces</h1><p>Keep related work together and return to it whenever you need.</p></div></section>
+              )}
+
+                            {isWorkspaceListRoute && (
         <section
-          id="workspace-directory"
           className="workspace-directory"
           aria-label="Your workspaces"
           aria-busy={isOpeningWorkspace || isCreatingWorkspace}
         >
           <div className="workspace-heading">
             <div>
-              <p className="eyebrow">Signed in{userId ? ` as ${userId}` : ''}</p>
-              <h2>Your workspaces</h2>
-              <p className="dashboard-subtitle">Everything you are working on, in one place.</p>
+              <p className="eyebrow">YOUR WORK</p>
+              <h2>{isDashboardRoute ? 'Your workspaces' : 'All workspaces'}</h2>
+              <p className="dashboard-subtitle">Pick up where you left off or create a new workspace.</p>
             </div>
           </div>
           {workspaces.length > 0 ? (
@@ -1070,13 +1192,13 @@ export function App({
                     onClick={() => void openWorkspaceById(item.id)}
                   >
                     <span>{item.name}</span>
-                    <span className="field-note">{item.role} Â· v{item.version}</span>
+                    <span className="field-note">{item.role} · Version {item.version}</span>
                   </button>
                 </li>
               ))}
             </ul>
           ) : (
-            <p className="field-note">No workspaces are available for this account yet.</p>
+            <p className="field-note">You do not have any workspaces yet. Create one to get started.</p>
           )}
           <form className="create-workspace-form" onSubmit={(event) => void createWorkspace(event)}>
             <label htmlFor="workspace-name">Create a workspace</label>
@@ -1086,7 +1208,7 @@ export function App({
                 value={workspaceNameInput}
                 onChange={(event) => setWorkspaceNameInput(event.target.value)}
                 maxLength={120}
-                placeholder="e.g. Product launch, Research notesâ€¦"
+                placeholder="Give your workspace a name"
               />
               <button
                 type="submit"
@@ -1097,40 +1219,42 @@ export function App({
               </button>
             </div>
           </form>
+          <details className="join-workspace directory-join-workspace">
+            <summary>Have a workspace invitation or ID?</summary>
+            <form className="workspace-form" onSubmit={(event) => void openWorkspace(event)}>
+              <label htmlFor="workspace-id">Workspace ID</label>
+              <div className="form-row">
+                <input
+                  id="workspace-id"
+                  value={workspaceIdInput}
+                  onChange={(event) => setWorkspaceIdInput(event.target.value)}
+                  placeholder="Paste workspace ID"
+                  autoComplete="off"
+                />
+                <button type="submit">Open workspace</button>
+              </div>
+            </form>
+          </details>
         </section>
       )}
 
-      {error && <p className="message message--error" role="alert" aria-atomic="true">{error}</p>}
-      {notice && <p className="message" role="status" aria-live="polite" aria-atomic="true">{notice}</p>}
+              {isAccountRoute && (
+                <section className="account-page-card">
+                  <div className="account-page-heading"><span className="account-avatar account-avatar-large">{userId ? userId.slice(0, 1).toUpperCase() : 'R'}</span><div><p className="eyebrow">YOUR ACCOUNT</p><h1>Account settings</h1><p>Manage your current ReState session.</p></div></div>
+                  <div className="account-detail-row"><span>Sign-in status</span><strong>Signed in</strong></div>
+                  <div className="account-detail-row"><span>Connection</span><strong>{isOnline ? 'Online' : 'Offline'}</strong></div>
+                  <p className="field-note">Your account is securely connected. Sign out whenever you finish using this device.</p>
+                  <button className="button-secondary account-signout" type="button" onClick={disconnect}>Sign out</button>
+                </section>
+              )}
 
-      {workspace && (
-        <nav className="workspace-section-nav" aria-label="Workspace sections">
-          <div className="workspace-nav-context">
-            <span className="workspace-nav-kicker">CURRENT WORKSPACE</span>
-            <strong title={workspace.name}>{workspace.name}</strong>
-            <span className="workspace-nav-version">Version {workspace.serverVersion}</span>
-          </div>
-          <div className="workspace-nav-links">
-            <a href={hasAccessToken ? '#workspace-directory' : '#workspace-state-section'}>Workspaces</a>
-            <a href="#workspace-state-section">State</a>
-            <a href="#workspace-documents-section">Documents</a>
-            <a
-              href={
-                failedOperations.length > 0
-                  ? '#workspace-failures-section'
-                  : unresolvedConflicts.length > 0
-                    ? '#workspace-conflicts-section'
-                    : '#workspace-advanced-section'
-              }
-            >
-              Recovery
-            </a>
-            <a href="#workspace-advanced-section">Diagnostics</a>
-          </div>
-        </nav>
-      )}
-
-      {workspace ? (
+              {isWorkspaceDetailRoute && (
+                <>
+                  <section className="workspace-page-heading">
+                    <div><Link className="back-link" to="/app/workspaces">← All workspaces</Link><p className="eyebrow">WORKSPACE</p><h1>{routeWorkspace?.name ?? 'Opening workspace'}</h1><p>{routeWorkspace ? `Version ${routeWorkspace.serverVersion} · Your changes stay available on this device` : 'Loading saved workspace data...'}</p></div>
+                    {routeWorkspace && <span className="workspace-version-pill">Version {routeWorkspace.serverVersion}</span>}
+                  </section>
+                                    {routeWorkspace ? (
         <>
         {failedOperations.length > 0 && (
           <section id="workspace-failures-section" className="failure-panel" aria-labelledby="failed-operations-title" role="region">
@@ -1195,8 +1319,8 @@ export function App({
         >
           <div className="workspace-heading">
             <div>
-              <p className="eyebrow">Version {workspace.serverVersion}</p>
-              <h2 id="workspace-title">{workspace.name}</h2>
+              <p className="eyebrow">Version {routeWorkspace.serverVersion}</p>
+              <h2 id="workspace-title">{routeWorkspace.name}</h2>
             </div>
             <span className="pending-count">
               {outbox.filter((operation) => operation.deliveryStatus !== 'acknowledged').length}{' '}
@@ -1215,7 +1339,7 @@ export function App({
           )}
 
           <label className="state-label" htmlFor="workspace-state">
-            Workspace state (JSON)
+            Saved workspace data
           </label>
           <textarea
             id="workspace-state"
@@ -1267,7 +1391,7 @@ export function App({
                   <strong>{isOnline ? 'Online' : 'Offline'}</strong>
                 </article>
                 <article>
-                  <span>API authentication</span>
+                  <span>Account access</span>
                   <strong>{hasAccessToken ? 'Connected' : 'Not connected'}</strong>
                 </article>
                 <article>
@@ -1328,7 +1452,7 @@ export function App({
                 </div>
               </dl>
               <p className="sync-diagnostics-note">
-                These figures describe this browser's local JSON outbox. PostgreSQL remains canonical;
+                These figures describe this browser's local JSON outbox. The saved server version remains the source of truth;
                 reconnect and real-time hints trigger reconciliation rather than replacing server state.
               </p>
             </div>
@@ -1341,7 +1465,7 @@ export function App({
         >
           <div className="workspace-heading">
             <div>
-              <p className="eyebrow">Yjs collaborative text</p>
+              <p className="eyebrow">SHARED WORK</p>
               <h2 id="documents-title">Documents</h2>
             </div>
             <span className="pending-count">{yjsDocuments.length} available</span>
@@ -1409,7 +1533,7 @@ export function App({
                     : !isOnline
                       ? 'Offline; pending updates will sync when reconnected.'
                       : hasAccessToken
-                        ? 'Saved locally; server reconciliation uses Yjs state vectors.'
+                        ? 'Saved on this device. Shared changes will update when you reconnect.'
                         : 'Saved locally; sign in to synchronize.'}
                 </p>
                 <button
@@ -1432,15 +1556,11 @@ export function App({
         </section>
         </>
       ) : (
-        <section className="empty-state workspace-empty-state">
-          <div className="empty-state-symbol" aria-hidden="true">âœ¦</div>
-          <p className="eyebrow">YOUR WORKSPACE</p>
-          <h2>{workspaces.length === 0 ? 'Create your first workspace' : 'Choose a workspace to continue'}</h2>
-          <p>
-            {workspaces.length === 0
-              ? 'Give your work a home. Create a workspace above and ReState will keep its captured changes safe on this device.'
-              : 'Select one of your workspaces above, or open an existing workspace using its ID.'}
-          </p>
+        <section className="empty-state workspace-empty-state" role="status">
+          <div className="empty-state-symbol" aria-hidden="true">R</div>
+          <p className="eyebrow">WORKSPACE</p>
+          <h2>Opening your workspace</h2>
+          <p>Loading the latest version available on this device.</p>
         </section>
       )}
 
@@ -1525,8 +1645,35 @@ export function App({
           </div>
         </section>
       ))}
-    </main>
+                </>
+              )}
+
+              {!isDashboardRoute && !isWorkspacesRoute && !isAccountRoute && !isWorkspaceDetailRoute && (
+                <section className="empty-state not-found-card"><p className="eyebrow">PAGE NOT FOUND</p><h1>We couldn't find that page.</h1><p>It may have moved, or the address may be incorrect.</p><Link className="primary-link" to="/app/dashboard">Go to overview</Link></section>
+              )}
+            </main>
+          </div>
+        </div>
+      )}
+    </div>
   )
+
+  return (
+    <Routes>
+      <Route path="/" element={applicationView} />
+      <Route path="/login" element={applicationView} />
+      <Route path="/app" element={applicationView} />
+      <Route path="/app/dashboard" element={applicationView} />
+      <Route path="/app/workspaces" element={applicationView} />
+      <Route path="/app/workspaces/:workspaceId" element={applicationView} />
+      <Route path="/app/account" element={applicationView} />
+      <Route path="*" element={applicationView} />
+    </Routes>
+  )
+}
+
+export function App(props: AppProps): JSX.Element {
+  return <BrowserRouter><WorkspaceApplication {...props} /></BrowserRouter>
 }
 
 export default App
