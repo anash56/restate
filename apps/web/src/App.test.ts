@@ -10,6 +10,7 @@ import { act, createElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { randomUUID } from 'node:crypto'
 import * as Y from 'yjs'
+import { SavedContextV1Schema } from '@restate/contracts'
 import type {
   JsonChange,
   JsonObject,
@@ -81,9 +82,18 @@ interface ApiFixture extends WorkspaceApiClient {
   >
 }
 
-const initialState: JsonObject = {
-  draft: { title: 'Initial title', summary: 'Initial summary' },
+function savedState(purpose: string, currentFocus = 'Initial summary'): JsonObject {
+  return {
+    schemaVersion: 1,
+    purpose,
+    currentFocus,
+    notes: '',
+    resources: {},
+    nextActions: {},
+  }
 }
+
+const initialState: JsonObject = savedState('Initial title')
 
 let databaseName: string
 let database: ReStateDatabase
@@ -314,14 +324,11 @@ async function submitForm(form: HTMLFormElement): Promise<void> {
 }
 
 async function editState(title: string): Promise<void> {
-  const textarea = container.querySelector<HTMLTextAreaElement>('#workspace-state')
-  if (!textarea) {
-    throw new Error('Workspace state editor was not rendered')
+  const purposeInput = container.querySelector<HTMLInputElement>('#saved-context-purpose')
+  if (!purposeInput) {
+    throw new Error('Structured workspace editor was not rendered')
   }
-  await setInputValue(
-    textarea,
-    JSON.stringify({ draft: { title, summary: 'Initial summary' } }, null, 2),
-  )
+  await setInputValue(purposeInput, title)
 }
 
 async function saveLocalEdit(): Promise<void> {
@@ -369,7 +376,7 @@ test('hydrates cached workspace and starts synchronization when online', async (
     'Startup synchronization did not complete',
   )
 
-  expect((container.querySelector('#workspace-state') as HTMLTextAreaElement).value).toContain(
+  expect((container.querySelector('#saved-context-purpose') as HTMLInputElement).value).toContain(
     'Initial title',
   )
   expect(api.getWorkspaceState).toHaveBeenCalled()
@@ -387,11 +394,11 @@ test('creates a workspace from the authenticated workspace directory', async () 
   await setInputValue(nameInput, 'Hackathon workspace')
   await submitForm(form)
   await waitFor(
-    () => container.querySelector('#workspace-state') !== null,
+    () => container.querySelector('#saved-context-purpose') !== null,
     'Created workspace did not open',
   )
   expect(container.textContent).toContain('Hackathon workspace')
-  expect(api.createWorkspace).toHaveBeenCalledWith('Hackathon workspace', {})
+  expect(api.createWorkspace).toHaveBeenCalledWith('Hackathon workspace', savedState('', ''))
 })
 
 test('persists collaborative text offline and restores it after an application reload', async () => {
@@ -542,7 +549,7 @@ test('saves edits offline and rehydrates them after reopening IndexedDB', async 
   })
 
   await waitFor(
-    () => container.querySelector('#workspace-state') !== null,
+    () => container.querySelector('#saved-context-purpose') !== null,
     'Cached workspace did not open',
   )
   await editState('Saved while offline')
@@ -558,12 +565,12 @@ test('saves edits offline and rehydrates them after reopening IndexedDB', async 
   await renderApp({ api })
   await waitFor(
     () =>
-      (container.querySelector('#workspace-state') as HTMLTextAreaElement | null)?.value.includes(
+      (container.querySelector('#saved-context-purpose') as HTMLInputElement | null)?.value.includes(
         'Saved while offline',
       ) ?? false,
     'Persisted edit was not rehydrated after reload',
   )
-  expect((container.querySelector('#workspace-state') as HTMLTextAreaElement).value).toContain(
+  expect((container.querySelector('#saved-context-purpose') as HTMLInputElement).value).toContain(
     'Saved while offline',
   )
   expect(await listWorkspaceOperations(database, workspaceIdForCurrentTest)).toHaveLength(1)
@@ -574,7 +581,7 @@ test('synchronizes pending local edits when connectivity returns', async () => {
   const api = createApiFixture()
   await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
   await waitFor(
-    () => container.querySelector('#workspace-state') !== null,
+    () => container.querySelector('#saved-context-purpose') !== null,
     'Cached workspace did not hydrate',
   )
 
@@ -603,13 +610,13 @@ test('displays both candidates and pauses rather than overwriting a conflict', a
   const api = createApiFixture()
   await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
   await waitFor(
-    () => container.querySelector('#workspace-state') !== null,
+    () => container.querySelector('#saved-context-purpose') !== null,
     'Cached workspace did not hydrate',
   )
 
   await editState('Local candidate')
   await saveLocalEdit()
-  api.server.state = { draft: { title: 'Remote candidate', summary: 'Initial summary' } }
+  api.server.state = savedState('Remote candidate')
   api.server.version = 2
 
   setOnline(true)
@@ -619,10 +626,10 @@ test('displays both candidates and pauses rather than overwriting a conflict', a
     'Conflict state was not displayed',
   )
 
-  expect(container.textContent).toContain('/draft/title')
+  expect(container.textContent).toContain('/purpose')
   expect(container.textContent).toContain('Remote candidate')
   expect(container.textContent).toContain('Local candidate')
-  expect((container.querySelector('#workspace-state') as HTMLTextAreaElement).value).toContain(
+  expect((container.querySelector('#saved-context-purpose') as HTMLInputElement).value).toContain(
     'Local candidate',
   )
   expect(api.submitOperation).not.toHaveBeenCalled()
@@ -636,13 +643,13 @@ test('rejects stale conflict resolutions, refreshes the candidate, and submits t
   const api = createApiFixture()
   await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
   await waitFor(
-    () => container.querySelector('#workspace-state') !== null,
+    () => container.querySelector('#saved-context-purpose') !== null,
     'Cached workspace did not hydrate',
   )
 
   await editState('Local candidate')
   await saveLocalEdit()
-  api.server.state = { draft: { title: 'Remote candidate', summary: 'Remote summary' } }
+  api.server.state = savedState('Remote candidate', 'Remote summary')
   api.server.version = 2
 
   setOnline(true)
@@ -668,11 +675,11 @@ test('rejects stale conflict resolutions, refreshes the candidate, and submits t
   expect(api.submitOperation).not.toHaveBeenCalled()
 
   // Simulate another device committing a newer revision after this conflict was displayed.
-  api.server.state = { draft: { title: 'Remote candidate', summary: 'Newest remote summary' } }
+  api.server.state = savedState('Remote candidate', 'Newest remote summary')
   api.server.version = 3
   await setInputValue(
     resolutionEditor,
-    JSON.stringify({ draft: { title: 'Local candidate', summary: 'Newest remote summary' } }, null, 2),
+    JSON.stringify(savedState('Local candidate', 'Newest remote summary'), null, 2),
   )
   await act(async () => {
     findButton('Save merged version and resume sync').click()
@@ -695,7 +702,7 @@ test('rejects stale conflict resolutions, refreshes the candidate, and submits t
 
   await setInputValue(
     resolutionEditor,
-    JSON.stringify({ draft: { title: 'Local candidate', summary: 'Newest remote summary' } }, null, 2),
+    JSON.stringify(savedState('Local candidate', 'Newest remote summary'), null, 2),
   )
   await act(async () => {
     findButton('Save merged version and resume sync').click()
@@ -707,9 +714,7 @@ test('rejects stale conflict resolutions, refreshes the candidate, and submits t
 
   expect(api.submitOperation).toHaveBeenCalledTimes(1)
   expect(api.server.version).toBe(4)
-  expect(api.server.state).toEqual({
-    draft: { title: 'Local candidate', summary: 'Newest remote summary' },
-  })
+  expect(api.server.state).toEqual(savedState('Local candidate', 'Newest remote summary'))
   expect(container.textContent).toContain('Conflict resolved. The merged workspace is synchronized.')
 })
 test('retries the same uncertain operation after an application reload when the first response is lost after commit', async () => {
@@ -739,7 +744,7 @@ test('retries the same uncertain operation after an application reload when the 
 
   await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
   await waitFor(
-    () => container.querySelector('#workspace-state') !== null,
+    () => container.querySelector('#saved-context-purpose') !== null,
     'Cached workspace did not hydrate',
   )
   await editState('Committed once across reload')
@@ -767,9 +772,7 @@ test('retries the same uncertain operation after an application reload when the 
     attemptCount: 1,
   })
   expect(api.server.version).toBe(2)
-  expect(api.server.state).toEqual({
-    draft: { title: 'Committed once across reload', summary: 'Initial summary' },
-  })
+  expect(api.server.state).toEqual(savedState('Committed once across reload'))
   expect(api.submitOperation).toHaveBeenCalledTimes(1)
 
   await act(async () => {
@@ -795,9 +798,7 @@ test('retries the same uncertain operation after an application reload when the 
   expect(api.submitOperation).toHaveBeenCalledTimes(2)
   expect(api.submitOperation.mock.calls[1]).toEqual(api.submitOperation.mock.calls[0])
   expect(api.server.version).toBe(2)
-  expect(api.server.state).toEqual({
-    draft: { title: 'Committed once across reload', summary: 'Initial summary' },
-  })
+  expect(api.server.state).toEqual(savedState('Committed once across reload'))
   expect(await database.operationOutbox.get(operationId)).toMatchObject({
     deliveryStatus: 'acknowledged',
     attemptCount: 2,
@@ -823,7 +824,7 @@ test('shows a permanent sync failure and safely retries the same saved operation
 
   await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
   await waitFor(
-    () => container.querySelector('#workspace-state') !== null,
+    () => container.querySelector('#saved-context-purpose') !== null,
     'Cached workspace did not hydrate',
   )
 
@@ -879,11 +880,71 @@ expect(container.textContent).toContain('FORBIDDEN')
   expect(api.submitOperation).toHaveBeenCalledTimes(2)
   expect(api.submitOperation.mock.calls[1]?.[1]).toEqual(api.submitOperation.mock.calls[0]?.[1])
   expect(api.server.version).toBe(2)
-  expect(api.server.state).toEqual({
-    draft: { title: 'Recover after permission restoration', summary: 'Initial summary' },
-  })
+  expect(api.server.state).toEqual(savedState('Recover after permission restoration'))
   expect(container.textContent).toContain('The saved operation was recovered and synchronized.')
   expect(container.querySelector('.failure-panel')).toBeNull()
+})
+
+test('adds resources and next actions through the structured editor', async () => {
+  await seedWorkspace(workspaceIdForCurrentTest)
+  const api = createApiFixture()
+  await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
+  await waitFor(
+    () => container.querySelector('#saved-context-purpose') !== null,
+    'Structured workspace editor did not hydrate',
+  )
+
+  const resourceTitle = container.querySelector<HTMLInputElement>('input[placeholder="API documentation"]')
+  const resourceUrl = container.querySelector<HTMLInputElement>('input[placeholder="https://..."]')
+  if (!resourceTitle || !resourceUrl) {
+    throw new Error('Resource creation fields were not rendered')
+  }
+  await setInputValue(resourceTitle, 'Project API')
+  await setInputValue(resourceUrl, 'https://example.com/api')
+  const resourceForm = resourceTitle.closest('form')
+  if (!resourceForm) throw new Error('Resource form was not found')
+  await submitForm(resourceForm)
+
+  const actionTitle = container.querySelector<HTMLInputElement>(
+    'input[placeholder="e.g. Review the API error handling"]',
+  )
+  if (!actionTitle) throw new Error('Next action input was not rendered')
+  await setInputValue(actionTitle, 'Review the API')
+  const actionForm = actionTitle.closest('form')
+  if (!actionForm) throw new Error('Next action form was not found')
+  await submitForm(actionForm)
+
+  await saveLocalEdit()
+  const saved = (await getCachedWorkspace(database, workspaceIdForCurrentTest))?.state
+  const savedContext = SavedContextV1Schema.parse(saved)
+  expect(Object.values(savedContext.resources)).toMatchObject([
+    { title: 'Project API' },
+  ])
+  expect(Object.values(savedContext.nextActions)).toMatchObject([
+    { title: 'Review the API', completed: false },
+  ])
+})
+
+test('preserves non-empty legacy workspace data without enabling structured edits', async () => {
+  const legacyState: JsonObject = { draft: { title: 'Keep this legacy value' } }
+  await seedWorkspace(workspaceIdForCurrentTest, legacyState)
+  const api = createApiFixture(legacyState)
+  await renderApp({ api, initialWorkspaceId: workspaceIdForCurrentTest })
+
+  await waitFor(
+    () => container.querySelector('.saved-context-legacy') !== null,
+    'Legacy workspace compatibility notice was not displayed',
+  )
+
+  expect(container.textContent).toContain('This workspace is preserved in its original format')
+  expect(container.textContent).toContain('Inspect preserved data (read-only)')
+  expect(container.querySelector('.saved-context-legacy pre')?.textContent).toContain(
+    'Keep this legacy value',
+  )
+  expect(container.querySelector('#saved-context-purpose')).toBeNull()
+  expect(findButton('Save locally').disabled).toBe(true)
+  expect((await getCachedWorkspace(database, workspaceIdForCurrentTest))?.state).toEqual(legacyState)
+  expect(await listWorkspaceOperations(database, workspaceIdForCurrentTest)).toHaveLength(0)
 })
 
 test('supports direct authenticated routes and in-app navigation', async () => {

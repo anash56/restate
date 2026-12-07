@@ -1,4 +1,4 @@
-﻿import { useCallback, useEffect, useRef, useState, type FormEvent, type JSX } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type JSX } from 'react'
 import { BrowserRouter, Link, Route, Routes, useLocation, useNavigate } from 'react-router'
 import { useStore } from 'zustand'
 import {
@@ -32,6 +32,8 @@ import { OidcBrowserClient } from './auth/oidc.js'
 import { createWorkspaceStore } from './state/workspace-store.js'
 import './App.css'
 import './styles/product-shell.css'
+import { createEmptySavedContextV1, inspectSavedContextV1, SavedContextV1Schema, type SavedContextV1 } from '@restate/contracts'
+import { SavedContextEditor } from './components/SavedContextEditor.js'
 
 const LAST_WORKSPACE_STORAGE_KEY = 'restate:last-workspace'
 const LAST_YJS_DOCUMENT_STORAGE_PREFIX = 'restate:last-yjs-document:'
@@ -681,7 +683,7 @@ function WorkspaceApplication({
     setError('')
     setNotice('')
     try {
-      const created = await services.api.createWorkspace(workspaceName, {})
+      const created = await services.api.createWorkspace(workspaceName, createEmptySavedContextV1())
       await cacheWorkspace(database, {
         id: created.id,
         name: created.name,
@@ -781,7 +783,7 @@ function WorkspaceApplication({
     setError('')
     setNotice('')
     try {
-      const proposed = WorkspaceStateSchema.parse(JSON.parse(stateDraft))
+      const proposed = WorkspaceStateSchema.parse(SavedContextV1Schema.parse(JSON.parse(stateDraft)))
       const changes = diffWorkspaceState(workspace.state, proposed)
       if (changes.length === 0) {
         setNotice('There are no changes to save.')
@@ -813,7 +815,7 @@ function WorkspaceApplication({
       JSON.stringify(conflict.localState, null, 2)
     let proposedState: JsonObject
     try {
-      proposedState = WorkspaceStateSchema.parse(JSON.parse(draft))
+      proposedState = WorkspaceStateSchema.parse(SavedContextV1Schema.parse(JSON.parse(draft)))
     } catch (validationError) {
       setError(`The merged workspace JSON is invalid: ${errorMessage(validationError)}`)
       return
@@ -961,6 +963,28 @@ function WorkspaceApplication({
   const isAccountRoute = pathname === '/app/account'
   const isWorkspaceListRoute = isDashboardRoute || isWorkspacesRoute
   const routeWorkspace = workspace && activeWorkspaceId === routeWorkspaceId ? workspace : null
+  const savedContextDraft = useMemo(() => {
+    const source = inspectSavedContextV1(routeWorkspace?.state ?? {})
+    if (source.status === 'legacy') {
+      return source
+    }
+    try {
+      const draftValue: unknown = stateDraft ? JSON.parse(stateDraft) : source.context
+      if (draftValue !== null && typeof draftValue === 'object' && !Array.isArray(draftValue)) {
+        const draftRecord = draftValue as Record<string, unknown>
+        if (source.status === 'empty' && Object.keys(draftRecord).length === 0) {
+          return source
+        }
+        return {
+          status: 'valid' as const,
+          context: draftValue as SavedContextV1,
+        }
+      }
+    } catch {
+      // Keep the last known canonical context visible if a local draft cannot be parsed.
+    }
+    return { status: 'valid' as const, context: source.context }
+  }, [routeWorkspace?.state, stateDraft])
 
   useEffect(() => {
     if (!isAuthenticated && isAppRoute) {
@@ -1338,27 +1362,45 @@ function WorkspaceApplication({
             </p>
           )}
 
-          <label className="state-label" htmlFor="workspace-state">
-            Saved workspace data
-          </label>
-          <textarea
-            id="workspace-state"
-            value={stateDraft}
-            onChange={(event) => {
-              stateDraftRef.current = event.target.value
-              setStateDraft(event.target.value)
-            }}
-            spellCheck={false}
-            rows={14}
-          />
-          {hasUnsavedDraft && (
-            <p className="field-note">These editor changes are not saved yet.</p>
+          <div className="saved-context-intro">
+            <label className="state-label">Saved workspace context</label>
+            <p className="field-note">Capture the purpose, current focus, useful references, notes, and the next steps you will need when you return.</p>
+          </div>
+          {savedContextDraft.status !== 'legacy' ? (
+            <SavedContextEditor
+              key={routeWorkspace.id}
+              context={savedContextDraft.context}
+              disabled={isSavingState}
+              onChange={(nextContext) => {
+                const nextDraft = JSON.stringify(nextContext, null, 2)
+                stateDraftRef.current = nextDraft
+                setStateDraft(nextDraft)
+              }}
+            />
+          ) : (
+            <div className="saved-context-legacy" role="status">
+              <p className="eyebrow">Existing workspace format</p>
+              <h3>This workspace is preserved in its original format</h3>
+              <p>
+                ReState found non-empty data that is not a valid SavedContext v1 document. It has not
+                been changed, converted, or discarded. Editing is disabled until a safe, reviewed
+                import path is available.
+              </p>
+              <p className="field-note">Your existing data remains available for synchronization and recovery.</p>
+              <details className="saved-context-legacy-details">
+                <summary>Inspect preserved data (read-only)</summary>
+                <pre>{JSON.stringify(routeWorkspace?.state ?? {}, null, 2)}</pre>
+              </details>
+            </div>
+          )}
+          {savedContextDraft.status !== 'legacy' && hasUnsavedDraft && (
+            <p className="field-note">Your edits are not saved yet. Save locally to make them durable on this device.</p>
           )}
           <div className="editor-actions">
             <button
               type="button"
               onClick={() => void saveLocalEdit()}
-              disabled={isSavingState}
+              disabled={isSavingState || savedContextDraft.status === 'legacy' || !hasUnsavedDraft}
               aria-busy={isSavingState}
             >
               {isSavingState ? 'Saving locally...' : 'Save locally'}
@@ -1371,8 +1413,7 @@ function WorkspaceApplication({
             >
               Sync now
             </button>
-          </div>
-        </section>
+          </div>        </section>
         <section id="workspace-advanced-section" className="sync-diagnostics-panel" aria-labelledby="sync-diagnostics-title">
           <details>
             <summary className="sync-diagnostics-summary">
