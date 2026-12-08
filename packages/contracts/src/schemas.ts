@@ -151,6 +151,20 @@ export const WorkspaceCreationSchema = z
   })
   .strict()
 
+export const WorkspaceRenameSchema = z
+  .object({
+    name: z.string().trim().min(1).max(LIMITS.workspaceNameLength),
+  })
+  .strict()
+
+export const WorkspaceMemberSchema = z
+  .object({
+    userId: UserSubjectSchema,
+    role: WorkspaceRoleSchema,
+    createdAt: TimestampSchema,
+  })
+  .strict()
+
 export const WorkspaceMetadataSchema = z
   .object({
     id: WorkspaceIdSchema,

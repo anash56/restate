@@ -1,6 +1,7 @@
 /**
  * @jest-environment node
  */
+import { jest } from '@jest/globals'
 import { randomUUID } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { createServer, type Server as HttpServer } from 'node:http'

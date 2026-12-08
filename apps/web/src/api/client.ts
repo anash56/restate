@@ -7,6 +7,8 @@ import {
   WorkspaceCreationSchema,
   WorkspaceIdSchema,
   WorkspaceMetadataSchema,
+  WorkspaceMemberSchema,
+  WorkspaceRenameSchema,
   WorkspaceStateSchema,
   WorkspaceRevisionPageSchema,
   WorkspaceRevisionSchema,
@@ -25,6 +27,7 @@ import {
   type YjsDocumentMetadata,
   type YjsSyncResponse,
   type YjsUpdateReceipt,
+  UserSubjectSchema,
 } from '@restate/contracts'
 import { z } from 'zod'
 
@@ -152,6 +155,9 @@ export interface WorkspaceApiClient extends WorkspaceSyncApiClient {
   getWorkspaceRevision?(workspaceId: string, version: number): Promise<WorkspaceRevision>
   getIdentity(): Promise<{ userId: string }>
   listWorkspaces(): Promise<z.infer<typeof WorkspaceMetadataSchema>[]>
+  renameWorkspace(workspaceId: string, name: string): Promise<{ id: string; name: string }>
+  listWorkspaceMembers(workspaceId: string): Promise<z.infer<typeof WorkspaceMemberSchema>[]>
+  removeWorkspaceMember(workspaceId: string, userId: string): Promise<void>
   createWorkspace(name: string, initialState?: JsonObject): Promise<{
     id: string
     name: string
@@ -191,7 +197,7 @@ export function createWorkspaceApiClient(
 
   async function send(
     path: string,
-    method: 'GET' | 'POST',
+    method: 'GET' | 'POST' | 'PATCH' | 'DELETE',
     body?: unknown,
     allowConflict = false,
   ): Promise<unknown> {
@@ -260,6 +266,25 @@ export function createWorkspaceApiClient(
         workspaces: z.array(WorkspaceMetadataSchema),
       }).strict().parse(await send('/v1/workspaces', 'GET'))
       return response.workspaces
+    },
+    async renameWorkspace(workspaceId, name) {
+      const id = WorkspaceIdSchema.parse(workspaceId)
+      const body = WorkspaceRenameSchema.parse({ name })
+      return z.object({ id: WorkspaceIdSchema, name: z.string().min(1) }).strict().parse(
+        await send(`/v1/workspaces/${encodeURIComponent(id)}`, 'PATCH', body),
+      )
+    },
+    async listWorkspaceMembers(workspaceId) {
+      const id = WorkspaceIdSchema.parse(workspaceId)
+      const response = z.object({ members: z.array(WorkspaceMemberSchema) }).strict().parse(
+        await send(`/v1/workspaces/${encodeURIComponent(id)}/members`, 'GET'),
+      )
+      return response.members
+    },
+    async removeWorkspaceMember(workspaceId, userId) {
+      const id = WorkspaceIdSchema.parse(workspaceId)
+      const subject = UserSubjectSchema.parse(userId)
+      await send(`/v1/workspaces/${encodeURIComponent(id)}/members/${encodeURIComponent(subject)}`, 'DELETE')
     },
     async createWorkspace(name, initialState = {}) {
       const body = WorkspaceCreationSchema.parse({ name, initialState })

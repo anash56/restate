@@ -36,6 +36,7 @@ import { createEmptySavedContextV1, inspectSavedContextV1, SavedContextV1Schema,
 import { SavedContextEditor } from './components/SavedContextEditor.js'
 
 import { WorkspaceHistoryPanel } from './components/WorkspaceHistoryPanel.js'
+import { WorkspaceManagement } from './components/WorkspaceManagement.js'
 
 const LAST_WORKSPACE_STORAGE_KEY = 'restate:last-workspace'
 const LAST_YJS_DOCUMENT_STORAGE_PREFIX = 'restate:last-yjs-document:'
@@ -1467,6 +1468,18 @@ function WorkspaceApplication({
               Sync now
             </button>
           </div>        </section>
+        <WorkspaceManagement
+          api={services.api}
+          workspaceId={routeWorkspace.id}
+          workspaceName={routeWorkspace.name}
+          canManage={workspaces.some((item) => item.id === routeWorkspace.id && item.role === 'owner')}
+          online={isOnline && hasAccessToken}
+          onRenamed={(name) => {
+            setWorkspaces((current) => current.map((item) =>
+              item.id === routeWorkspace.id ? { ...item, name } : item,
+            ))
+          }}
+        />
         <WorkspaceHistoryPanel
           api={services.api}
           workspaceId={routeWorkspace.id}

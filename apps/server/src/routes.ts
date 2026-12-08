@@ -11,6 +11,7 @@ import {
   WorkspaceCreationSchema,
   WorkspaceIdSchema,
   WorkspaceMetadataSchema,
+  WorkspaceRenameSchema,
   WorkspaceStateSchema,
   WorkspaceRevisionPageSchema,
   WorkspaceRevisionSchema,
@@ -300,6 +301,47 @@ export function createV1Router(dependencies: RouteDependencies): Router {
         })),
       }),
     )
+  })
+
+  router.patch('/workspaces/:workspaceId', async (request, response) => {
+    const identity = requireIdentity(request)
+    const workspaceId = parseWorkspaceId(request.params.workspaceId)
+    const parsed = WorkspaceRenameSchema.safeParse(request.body)
+    if (!parsed.success) {
+      throw new ApiError(400, 'INVALID_OPERATION', 'The workspace name is invalid.')
+    }
+
+    const workspace = await prisma.$transaction(async (transaction) => {
+      await lockAuthorizedWorkspace(transaction, workspaceId, identity.subject, 'manage', 'update')
+      return transaction.workspace.update({
+        where: { id: workspaceId },
+        data: { name: parsed.data.name },
+        select: { id: true, name: true },
+      })
+    })
+
+    response.status(200).json(workspace)
+  })
+
+  router.get('/workspaces/:workspaceId/members', async (request, response) => {
+    const identity = requireIdentity(request)
+    const workspaceId = parseWorkspaceId(request.params.workspaceId)
+    const members = await prisma.$transaction(async (transaction) => {
+      await lockAuthorizedWorkspace(transaction, workspaceId, identity.subject, 'manage', 'share')
+      return transaction.workspaceMember.findMany({
+        where: { workspaceId },
+        orderBy: [{ role: 'asc' }, { createdAt: 'asc' }],
+        select: { userId: true, role: true, createdAt: true },
+      })
+    })
+
+    response.status(200).json({
+      members: members.map((member) => ({
+        userId: member.userId,
+        role: member.role.toLowerCase(),
+        createdAt: member.createdAt.toISOString(),
+      })),
+    })
   })
 
   router.get('/workspaces/:workspaceId/state', async (request, response) => {
