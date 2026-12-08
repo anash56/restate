@@ -37,6 +37,7 @@ import { SavedContextEditor } from './components/SavedContextEditor.js'
 
 import { WorkspaceHistoryPanel } from './components/WorkspaceHistoryPanel.js'
 import { WorkspaceManagement } from './components/WorkspaceManagement.js'
+import { WorkspaceConflictReview } from './components/WorkspaceConflictReview.js'
 
 const LAST_WORKSPACE_STORAGE_KEY = 'restate:last-workspace'
 const LAST_YJS_DOCUMENT_STORAGE_PREFIX = 'restate:last-yjs-document:'
@@ -207,7 +208,6 @@ function WorkspaceApplication({
   const [yjsTextDraft, setYjsTextDraft] = useState('')
   const [isYjsSaving, setIsYjsSaving] = useState(false)
   const [yjsPersistenceError, setYjsPersistenceError] = useState('')
-  const [conflictDrafts, setConflictDrafts] = useState<Record<string, string>>({})
   const [resolvingConflictId, setResolvingConflictId] = useState<string | null>(null)
   const [refreshingConflictId, setRefreshingConflictId] = useState<string | null>(null)
   const [retryingOperationId, setRetryingOperationId] = useState<string | null>(null)
@@ -855,7 +855,7 @@ function WorkspaceApplication({
       setIsSavingState(false)
     }
   }
-  async function resolveWorkspaceConflict(conflict: SyncConflictRecord): Promise<void> {
+  async function resolveWorkspaceConflict(conflict: SyncConflictRecord, proposedState: JsonObject): Promise<void> {
     if (!isOnline || !hasAccessToken) {
       setError('Connect to the API while online before resolving a workspace conflict.')
       return
@@ -865,19 +865,17 @@ function WorkspaceApplication({
       return
     }
 
-    const draft = conflictDrafts[conflict.operationId] ??
-      JSON.stringify(conflict.localState, null, 2)
-    let proposedState: JsonObject
+    let validatedState: JsonObject
     try {
-      proposedState = WorkspaceStateSchema.parse(SavedContextV1Schema.parse(JSON.parse(draft)))
+      validatedState = WorkspaceStateSchema.parse(SavedContextV1Schema.parse(proposedState))
     } catch (validationError) {
-      setError(`The merged workspace JSON is invalid: ${errorMessage(validationError)}`)
+      setError(`The structured conflict resolution is invalid: ${errorMessage(validationError)}`)
       return
     }
 
-    const changes = diffWorkspaceState(conflict.serverState, proposedState)
+    const changes = diffWorkspaceState(conflict.serverState, validatedState)
     if (changes.length === 0) {
-      setError('The merged JSON is identical to the server candidate. Make at least one change before submitting a resolution.')
+      setError('The selected values produce the existing server state. Choose a different value before submitting.')
       return
     }
 
@@ -892,11 +890,6 @@ function WorkspaceApplication({
         conflict.serverVersion,
       )
       await services.store.getState().hydrate(conflict.workspaceId)
-      setConflictDrafts((current) => {
-        const next = { ...current }
-        delete next[conflict.operationId]
-        return next
-      })
 
       if (result.status === 'complete') {
         setNotice('Conflict resolved. The merged workspace is synchronized.')
@@ -915,7 +908,6 @@ function WorkspaceApplication({
       setResolvingConflictId(null)
     }
   }
-
   async function refreshWorkspaceConflict(conflict: SyncConflictRecord): Promise<void> {
     if (!isOnline || !hasAccessToken) {
       setError('Connect to the API while online before refreshing a workspace conflict.')
@@ -1722,86 +1714,16 @@ function WorkspaceApplication({
         </section>
       )}
 
-      {unresolvedConflicts.map((conflict, index) => (
-        <section
-          id={index === 0 ? "workspace-conflicts-section" : undefined}
-          className="conflict-panel"
+      {unresolvedConflicts.map((conflict) => (
+        <WorkspaceConflictReview
           key={conflict.operationId}
-          aria-labelledby={`conflict-${conflict.operationId}`}
-          role="region"
-        >
-          <p className="eyebrow">Synchronization paused</p>
-          <h2 id={`conflict-${conflict.operationId}`}>Review and resolve this conflict</h2>
-          <p>
-            ReState kept both candidates. Edit the merged JSON below, then submit it as a new
-            operation based on the server version. Your original operation is not silently
-            overwritten.
-          </p>
-          <h3>Conflicting paths</h3>
-          <ul>
-            {conflict.conflictingPaths.map((path) => <li key={path}><code>{path}</code></li>)}
-          </ul>
-          <div className="candidate-grid">
-            <div>
-              <h3>Server candidate (v{conflict.serverVersion})</h3>
-              {conflict.serverState ? (
-                <pre>{JSON.stringify(conflict.serverState, null, 2)}</pre>
-              ) : (
-                <p className="field-note">Waiting for the current server candidateÃ¢â‚¬Â¦</p>
-              )}
-            </div>
-            <div>
-              <h3>Local candidate</h3>
-              <pre>{JSON.stringify(conflict.localState, null, 2)}</pre>
-            </div>
-          </div>
-          <label className="state-label" htmlFor={`conflict-resolution-${conflict.operationId}`}>
-            Merged workspace state (JSON)
-          </label>
-          <textarea
-            id={`conflict-resolution-${conflict.operationId}`}
-            className="conflict-resolution-editor"
-            value={conflictDrafts[conflict.operationId] ?? JSON.stringify(conflict.localState, null, 2)}
-            onChange={(event) => setConflictDrafts((current) => ({
-              ...current,
-              [conflict.operationId]: event.target.value,
-            }))}
-            spellCheck={false}
-            rows={12}
-          />
-          <p className="field-note">
-            Start with the local candidate, keep the server changes you need, and edit overlapping
-            fields to the final values you intend to retain.
-          </p>
-          <div className="editor-actions conflict-resolution-actions">
-            <button
-              type="button"
-              disabled={!isOnline || !hasAccessToken || !conflict.serverState || resolvingConflictId !== null || refreshingConflictId !== null}
-              onClick={() => void resolveWorkspaceConflict(conflict)}
-            >
-              {resolvingConflictId === conflict.operationId ? 'ResolvingÃ¢â‚¬Â¦' : 'Save merged version and resume sync'}
-            </button>
-            <button
-              type="button"
-              className="button-secondary"
-              disabled={!isOnline || !hasAccessToken || resolvingConflictId !== null || refreshingConflictId !== null}
-              onClick={() => void refreshWorkspaceConflict(conflict)}
-            >
-              {refreshingConflictId === conflict.operationId ? 'Refreshing...' : 'Refresh server candidate'}
-            </button>
-            <button
-              type="button"
-              className="button-secondary"
-              disabled={resolvingConflictId !== null || refreshingConflictId !== null}
-              onClick={() => setConflictDrafts((current) => ({
-                ...current,
-                [conflict.operationId]: JSON.stringify(conflict.localState, null, 2),
-              }))}
-            >
-              Reset to local version
-            </button>
-          </div>
-        </section>
+          conflict={conflict}
+          canResolve={isOnline && hasAccessToken && Boolean(conflict.serverState)}
+          isResolving={resolvingConflictId === conflict.operationId}
+          isRefreshing={refreshingConflictId === conflict.operationId}
+          onResolve={(mergedState) => void resolveWorkspaceConflict(conflict, mergedState)}
+          onRefresh={() => void refreshWorkspaceConflict(conflict)}
+        />
       ))}
                 </>
               )}

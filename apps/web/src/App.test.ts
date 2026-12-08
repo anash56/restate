@@ -659,37 +659,46 @@ test('rejects stale conflict resolutions, refreshes the candidate, and submits t
     'Conflict state was not displayed',
   )
 
-  const resolutionEditor = container.querySelector<HTMLTextAreaElement>('.conflict-resolution-editor')
-  if (!resolutionEditor) {
-    throw new Error('Conflict resolution editor was not rendered')
+  const conflicts = await database.syncConflicts.toArray()
+expect(
+  conflicts.find((item) => item.workspaceId === workspaceIdForCurrentTest)?.serverVersion,
+).toBe(2)
+
+  const localChoice = (): HTMLInputElement => {
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="Use local value for /purpose"]',
+    )
+    if (!input) throw new Error('Local conflict choice was not rendered')
+    return input
   }
 
-  await setInputValue(resolutionEditor, '{ invalid json')
-  await act(async () => {
-    findButton('Save merged version and resume sync').click()
-  })
-  await waitFor(
-    () => container.textContent?.includes('The merged workspace JSON is invalid') ?? false,
-    'Invalid merged JSON was not rejected',
-  )
+  expect(findButton('Save merged version and resume sync').disabled).toBe(true)
   expect(api.submitOperation).not.toHaveBeenCalled()
 
-  // Simulate another device committing a newer revision after this conflict was displayed.
+  await act(async () => localChoice().click())
+  expect(localChoice().checked).toBe(true)
+expect(findButton('Save merged version and resume sync').disabled).toBe(false)
+
+  // Another device commits a newer revision after this conflict was displayed.
   api.server.state = savedState('Remote candidate', 'Newest remote summary')
-  api.server.version = 3
-  await setInputValue(
-    resolutionEditor,
-    JSON.stringify(savedState('Local candidate', 'Newest remote summary'), null, 2),
-  )
-  await act(async () => {
-    findButton('Save merged version and resume sync').click()
-  })
+api.server.version = 3
+
+const readsBeforeResolution = api.getWorkspaceState.mock.calls.length
+
+await act(async () => {
+  findButton('Save merged version and resume sync').click()
+  await new Promise((resolve) => setTimeout(resolve, 0))
+})
+console.log('AFTER SUBMIT:', container.textContent)
+await waitFor(
+  () => api.getWorkspaceState.mock.calls.length > readsBeforeResolution,
+  'Conflict resolution did not re-read canonical server state',
+)
   await waitFor(
     () => container.textContent?.includes('server workspace changed after this conflict was loaded') ?? false,
     'Stale server version was not rejected',
   )
   expect(api.submitOperation).not.toHaveBeenCalled()
-  expect(resolutionEditor.value).toContain('Newest remote summary')
 
   await act(async () => {
     findButton('Refresh server candidate').click()
@@ -699,11 +708,17 @@ test('rejects stale conflict resolutions, refreshes the candidate, and submits t
     () => container.textContent?.includes('Latest server candidate loaded') ?? false,
     'Latest server candidate was not refreshed',
   )
+  const refreshedConflicts = await database.syncConflicts.toArray()
+const refreshedConflict = refreshedConflicts.find(
+  (item) => item.workspaceId === workspaceIdForCurrentTest,
+)
 
-  await setInputValue(
-    resolutionEditor,
-    JSON.stringify(savedState('Local candidate', 'Newest remote summary'), null, 2),
-  )
+expect(refreshedConflict?.serverVersion).toBe(3)
+expect(refreshedConflict?.serverState?.currentFocus).toBe('Newest remote summary')
+  expect(findButton('Save merged version and resume sync').disabled).toBe(true)
+
+  // A version refresh deliberately clears old choices; review the new candidate again.
+  await act(async () => localChoice().click())
   await act(async () => {
     findButton('Save merged version and resume sync').click()
   })

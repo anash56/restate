@@ -1,0 +1,124 @@
+.workspace-conflict-review {
+  display: grid;
+  gap: 16px;
+}
+
+.workspace-conflict-review > p:not(.eyebrow) {
+  max-width: 900px;
+  line-height: 1.6;
+}
+
+.workspace-conflict-version-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.workspace-conflict-version-summary span {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 10px;
+  border: 1px solid #e1e7f0;
+  border-radius: 9px;
+  background: #f8faff;
+  color: #64748b;
+  font-size: .76rem;
+}
+
+.workspace-conflict-version-summary strong {
+  color: #243655;
+}
+
+.workspace-conflict-fields {
+  display: grid;
+  gap: 12px;
+}
+
+.workspace-conflict-field {
+  min-width: 0;
+  margin: 0;
+  padding: 14px;
+  border: 1px solid #dfe6f1;
+  border-radius: 12px;
+  background: #fff;
+}
+
+.workspace-conflict-field legend {
+  padding: 0 6px;
+  color: #243655;
+  font-size: .9rem;
+  font-weight: 750;
+}
+
+.workspace-conflict-pointer {
+  display: inline-block;
+  margin: 0 0 10px;
+  color: #74829a;
+  font-size: .7rem;
+  overflow-wrap: anywhere;
+}
+
+.workspace-conflict-candidate-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 9px;
+}
+
+.workspace-conflict-candidate-value {
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid #e7ecf4;
+  border-radius: 9px;
+  background: #f9fbfe;
+}
+
+.workspace-conflict-candidate-value strong {
+  display: block;
+  margin-bottom: 7px;
+  color: #52627d;
+  font-size: .72rem;
+}
+
+.workspace-conflict-candidate-value pre {
+  max-height: 180px;
+  overflow: auto;
+  margin: 0;
+  color: #263750;
+  font-family: inherit;
+  font-size: .78rem;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.workspace-conflict-choice-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 14px;
+  margin-top: 12px;
+}
+
+.workspace-conflict-choice-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: #31415d;
+  font-size: .8rem;
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.workspace-conflict-choice-row input {
+  accent-color: #315bd8;
+}
+
+.workspace-conflict-review .conflict-resolution-actions {
+  flex-wrap: wrap;
+}
+
+@media (max-width: 760px) {
+  .workspace-conflict-candidate-grid {
+    grid-template-columns: 1fr;
+  }
+}

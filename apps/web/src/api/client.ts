@@ -23,7 +23,6 @@ import {
   type JsonValue,
   type WorkspaceRevision,
   type WorkspaceRevisionPage,
-  type WorkspaceRevisionSummary,
   type YjsDocumentMetadata,
   type YjsSyncResponse,
   type YjsUpdateReceipt,
