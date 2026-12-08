@@ -12,6 +12,8 @@ import {
   WorkspaceIdSchema,
   WorkspaceMetadataSchema,
   WorkspaceStateSchema,
+  WorkspaceRevisionPageSchema,
+  WorkspaceRevisionSchema,
   canonicalJsonStringify,
 } from '@restate/contracts'
 import express, { type Router } from 'express'
@@ -325,6 +327,100 @@ export function createV1Router(dependencies: RouteDependencies): Router {
     )
   })
 
+  router.get('/workspaces/:workspaceId/revisions', async (request, response) => {
+    const identity = requireIdentity(request)
+    const workspaceId = parseWorkspaceId(request.params.workspaceId)
+    const limit = parseLimit(request.query.limit)
+    if (request.query.beforeVersion !== undefined && typeof request.query.beforeVersion !== 'string') {
+      throw new ApiError(400, 'INVALID_OPERATION', 'The revision cursor is invalid.')
+    }
+
+    let beforeVersion: number | undefined
+    if (typeof request.query.beforeVersion === 'string') {
+      const parsedBeforeVersion = PositiveVersionSchema.safeParse(Number(request.query.beforeVersion))
+      if (!parsedBeforeVersion.success) {
+        throw new ApiError(400, 'INVALID_OPERATION', 'The revision cursor is invalid.')
+      }
+      beforeVersion = parsedBeforeVersion.data
+    }
+
+    const page = await prisma.$transaction(async (transaction) => {
+      await lockAuthorizedWorkspace(transaction, workspaceId, identity.subject, 'read', 'share')
+      const rows = await transaction.workspaceRevision.findMany({
+        where: {
+          workspaceId,
+          ...(beforeVersion === undefined ? {} : { version: { lt: BigInt(beforeVersion) } }),
+        },
+        orderBy: { version: 'desc' },
+        take: limit + 1,
+        select: {
+          id: true,
+          workspaceId: true,
+          version: true,
+          actorId: true,
+          checksum: true,
+          createdAt: true,
+        },
+      })
+
+      const hasMore = rows.length > limit
+      const revisions = rows.slice(0, limit)
+      const oldest = revisions[revisions.length - 1]
+      return {
+        revisions: revisions.map((revision) => ({
+          id: revision.id,
+          workspaceId: revision.workspaceId,
+          version: toApiVersion(revision.version),
+          actorId: revision.actorId,
+          checksum: revision.checksum,
+          createdAt: revision.createdAt.toISOString(),
+        })),
+        nextBeforeVersion: hasMore && oldest ? toApiVersion(oldest.version) : null,
+      }
+    })
+
+    response.status(200).json(WorkspaceRevisionPageSchema.parse(page))
+  })
+
+  router.get('/workspaces/:workspaceId/revisions/:version', async (request, response) => {
+    const identity = requireIdentity(request)
+    const workspaceId = parseWorkspaceId(request.params.workspaceId)
+    const parsedVersion = PositiveVersionSchema.safeParse(Number(request.params.version))
+    if (!parsedVersion.success) {
+      throw new ApiError(400, 'INVALID_OPERATION', 'The revision version is invalid.')
+    }
+
+    const revision = await prisma.$transaction(async (transaction) => {
+      await lockAuthorizedWorkspace(transaction, workspaceId, identity.subject, 'read', 'share')
+      return transaction.workspaceRevision.findUnique({
+        where: {
+          workspaceId_version: {
+            workspaceId,
+            version: BigInt(parsedVersion.data),
+          },
+        },
+        select: {
+          id: true,
+          workspaceId: true,
+          version: true,
+          actorId: true,
+          state: true,
+          checksum: true,
+          createdAt: true,
+        },
+      })
+    })
+
+    if (!revision) {
+      throw new ApiError(404, 'REVISION_NOT_FOUND', 'The saved workspace version was not found.')
+    }
+
+    response.status(200).json(WorkspaceRevisionSchema.parse({
+      ...revision,
+      version: toApiVersion(revision.version),
+      createdAt: revision.createdAt.toISOString(),
+    }))
+  })
   router.get('/workspaces/:workspaceId/documents', async (request, response) => {
     const identity = requireIdentity(request)
     const workspaceId = parseWorkspaceId(request.params.workspaceId)

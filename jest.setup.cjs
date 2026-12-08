@@ -11,3 +11,5 @@ globalThis.structuredClone = (value) => {
   const { deserialize, serialize } = require('node:v8')
   return deserialize(serialize(value))
 }
+
+globalThis.IS_REACT_ACT_ENVIRONMENT = true

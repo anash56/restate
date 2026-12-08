@@ -173,6 +173,15 @@ export const WorkspaceRevisionSchema = z
   })
   .strict()
 
+export const WorkspaceRevisionSummarySchema = WorkspaceRevisionSchema.omit({ state: true }).strict()
+
+export const WorkspaceRevisionPageSchema = z
+  .object({
+    revisions: z.array(WorkspaceRevisionSummarySchema).max(100),
+    nextBeforeVersion: PositiveVersionSchema.nullable(),
+  })
+  .strict()
+
 export const OperationRequestSchema = z
   .object({
     operationId: OperationIdSchema,
@@ -411,6 +420,8 @@ export const ValidationErrorSchema = z
 export type WorkspaceCreation = z.infer<typeof WorkspaceCreationSchema>
 export type WorkspaceMetadata = z.infer<typeof WorkspaceMetadataSchema>
 export type WorkspaceRevision = z.infer<typeof WorkspaceRevisionSchema>
+export type WorkspaceRevisionSummary = z.infer<typeof WorkspaceRevisionSummarySchema>
+export type WorkspaceRevisionPage = z.infer<typeof WorkspaceRevisionPageSchema>
 export type JsonChange = z.infer<typeof JsonChangeSchema>
 export type OperationRequest = z.infer<typeof OperationRequestSchema>
 export type LocalOperationIntent = z.infer<typeof LocalOperationIntentSchema>

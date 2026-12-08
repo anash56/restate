@@ -877,6 +877,15 @@ expect(container.textContent).toContain('FORBIDDEN')
     'The failed operation did not recover after access was restored',
   )
 
+    await waitFor(
+    () =>
+      container.textContent?.includes(
+        'The saved operation was recovered and synchronized.',
+      ) === true &&
+      container.querySelector('.failure-panel') === null,
+    'The UI did not finish rendering the recovered operation',
+  )
+
   expect(api.submitOperation).toHaveBeenCalledTimes(2)
   expect(api.submitOperation.mock.calls[1]?.[1]).toEqual(api.submitOperation.mock.calls[0]?.[1])
   expect(api.server.version).toBe(2)

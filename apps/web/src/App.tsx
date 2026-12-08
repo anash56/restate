@@ -35,6 +35,8 @@ import './styles/product-shell.css'
 import { createEmptySavedContextV1, inspectSavedContextV1, SavedContextV1Schema, type SavedContextV1 } from '@restate/contracts'
 import { SavedContextEditor } from './components/SavedContextEditor.js'
 
+import { WorkspaceHistoryPanel } from './components/WorkspaceHistoryPanel.js'
+
 const LAST_WORKSPACE_STORAGE_KEY = 'restate:last-workspace'
 const LAST_YJS_DOCUMENT_STORAGE_PREFIX = 'restate:last-yjs-document:'
 const POST_LOGIN_PATH_STORAGE_KEY = 'restate:post-login-path'
@@ -801,6 +803,57 @@ function WorkspaceApplication({
     }
   }
 
+  async function restoreWorkspaceRevision(state: JsonObject, sourceVersion: number): Promise<void> {
+    if (!activeWorkspaceId || !workspace || isSavingState || activeWorkspaceId !== routeWorkspaceId) {
+      return
+    }
+    if (hasUnsavedDraft || hasPendingOperations) {
+      setError('Save and synchronize your current edits before restoring an earlier version.')
+      return
+    }
+
+    setIsSavingState(true)
+    setError('')
+    setNotice('')
+    try {
+      const currentContext = SavedContextV1Schema.parse(WorkspaceStateSchema.parse(workspace.state))
+      const restoredState = SavedContextV1Schema.parse(WorkspaceStateSchema.parse(state))
+      const restoreKeys: Array<keyof SavedContextV1> = [
+        'schemaVersion',
+        'purpose',
+        'currentFocus',
+        'notes',
+        'resources',
+        'nextActions',
+      ]
+      const changes: JsonChange[] = []
+      for (const key of restoreKeys) {
+        if (JSON.stringify(currentContext[key]) !== JSON.stringify(restoredState[key])) {
+          changes.push({ op: 'set', path: `/${key}`, value: restoredState[key] })
+        }
+      }
+      if (changes.length === 0) {
+        setNotice(`Version ${sourceVersion} already matches the current workspace.`)
+        return
+      }
+
+      await services.store.getState().edit(activeWorkspaceId, changes)
+      const nextDraft = JSON.stringify(restoredState, null, 2)
+      stateDraftRef.current = nextDraft
+      setStateDraft(nextDraft)
+
+      if (isOnline && hasAccessToken) {
+        setNotice(`Version ${sourceVersion} was restored as a new update. Synchronizingâ€¦`)
+        await synchronize(activeWorkspaceId)
+      } else {
+        setNotice(`Version ${sourceVersion} was restored locally. It is queued to synchronize when you reconnect.`)
+      }
+    } catch (restoreError) {
+      setError(errorMessage(restoreError))
+    } finally {
+      setIsSavingState(false)
+    }
+  }
   async function resolveWorkspaceConflict(conflict: SyncConflictRecord): Promise<void> {
     if (!isOnline || !hasAccessToken) {
       setError('Connect to the API while online before resolving a workspace conflict.')
@@ -1414,7 +1467,16 @@ function WorkspaceApplication({
               Sync now
             </button>
           </div>        </section>
-        <section id="workspace-advanced-section" className="sync-diagnostics-panel" aria-labelledby="sync-diagnostics-title">
+        <WorkspaceHistoryPanel
+          api={services.api}
+          workspaceId={routeWorkspace.id}
+          currentVersion={routeWorkspace.serverVersion}
+          currentState={routeWorkspace.state}
+          canRestore={workspaces.some((item) => item.id === routeWorkspace.id && item.role !== 'viewer')}
+          hasUnsavedChanges={hasUnsavedDraft || hasPendingOperations}
+          disabled={isSavingState}
+          onRestore={restoreWorkspaceRevision}
+        />        <section id="workspace-advanced-section" className="sync-diagnostics-panel" aria-labelledby="sync-diagnostics-title">
           <details>
             <summary className="sync-diagnostics-summary">
               <span>

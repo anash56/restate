@@ -8,6 +8,8 @@ import {
   WorkspaceIdSchema,
   WorkspaceMetadataSchema,
   WorkspaceStateSchema,
+  WorkspaceRevisionPageSchema,
+  WorkspaceRevisionSchema,
   YjsDocumentCreationSchema,
   YjsDocumentMetadataSchema,
   YjsStateVectorRequestSchema,
@@ -17,6 +19,9 @@ import {
   type JsonChange,
   type JsonObject,
   type JsonValue,
+  type WorkspaceRevision,
+  type WorkspaceRevisionPage,
+  type WorkspaceRevisionSummary,
   type YjsDocumentMetadata,
   type YjsSyncResponse,
   type YjsUpdateReceipt,
@@ -134,7 +139,17 @@ export interface WorkspaceSyncApiClient {
   ): Promise<RemoteOperationOutcome>
 }
 
+export interface WorkspaceRevisionPageOptions {
+  limit?: number
+  beforeVersion?: number
+}
+
 export interface WorkspaceApiClient extends WorkspaceSyncApiClient {
+  listWorkspaceRevisions?(
+    workspaceId: string,
+    options?: WorkspaceRevisionPageOptions,
+  ): Promise<WorkspaceRevisionPage>
+  getWorkspaceRevision?(workspaceId: string, version: number): Promise<WorkspaceRevision>
   getIdentity(): Promise<{ userId: string }>
   listWorkspaces(): Promise<z.infer<typeof WorkspaceMetadataSchema>[]>
   createWorkspace(name: string, initialState?: JsonObject): Promise<{
@@ -302,6 +317,25 @@ export function createWorkspaceApiClient(
         'INVALID_API_RESPONSE',
         'Workspace API returned an invalid operation outcome.',
         true,
+      )
+    },
+    async listWorkspaceRevisions(workspaceId, pageOptions = {}) {
+      const id = WorkspaceIdSchema.parse(workspaceId)
+      const limit = pageOptions.limit ?? 25
+      const parsedLimit = z.number().int().min(1).max(100).parse(limit)
+      const query = new URLSearchParams({ limit: String(parsedLimit) })
+      if (pageOptions.beforeVersion !== undefined) {
+        query.set('beforeVersion', String(PositiveVersionSchema.parse(pageOptions.beforeVersion)))
+      }
+      return WorkspaceRevisionPageSchema.parse(
+        await send(`/v1/workspaces/${encodeURIComponent(id)}/revisions?${query.toString()}`, 'GET'),
+      )
+    },
+    async getWorkspaceRevision(workspaceId, version) {
+      const id = WorkspaceIdSchema.parse(workspaceId)
+      const parsedVersion = PositiveVersionSchema.parse(version)
+      return WorkspaceRevisionSchema.parse(
+        await send(`/v1/workspaces/${encodeURIComponent(id)}/revisions/${parsedVersion}`, 'GET'),
       )
     },
     async listYjsDocuments(workspaceId) {
