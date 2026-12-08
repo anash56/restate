@@ -1573,102 +1573,144 @@ function WorkspaceApplication({
               </p>
             </div>
           </details>
-        </section>        <section
+        </section>
+        <section
           id="workspace-documents-section"
-          className="workspace-panel"
+          className="workspace-panel collaboration-workspace"
           aria-labelledby="documents-title"
           aria-busy={isCreatingDocument || isYjsSaving}
         >
-          <div className="workspace-heading">
+          <div className="workspace-heading collaboration-heading">
             <div>
-              <p className="eyebrow">SHARED WORK</p>
-              <h2 id="documents-title">Documents</h2>
+              <p className="eyebrow">SHARED WORKSPACE</p>
+              <h2 id="documents-title">Collaborative documents</h2>
+              <p className="dashboard-subtitle">Work on the same document from multiple signed-in devices.</p>
             </div>
-            <span className="pending-count">{yjsDocuments.length} available</span>
+            <span className="collaboration-count">{yjsDocuments.length} {yjsDocuments.length === 1 ? 'document' : 'documents'}</span>
           </div>
-          {yjsDocuments.length > 0 && (
-            <ul className="workspace-list">
-              {yjsDocuments.map((document) => (
-                <li key={document.id}>
-                  <button
-                    type="button"
-                    className="workspace-choice"
-                    aria-pressed={activeYjsDocumentId === document.id}
-                    onClick={() => selectYjsDocument(document.id)}
-                  >
-                    <span>{document.name}</span>
-                    <span className="field-note">
-                      sequence {document.latestSequence}
-                    </span>
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-          <form className="create-workspace-form" onSubmit={(event) => void createYjsDocument(event)}>
-            <label htmlFor="document-name">Create a collaborative document</label>
-            <div className="form-row">
-              <input
-                id="document-name"
-                value={documentNameInput}
-                onChange={(event) => setDocumentNameInput(event.target.value)}
-                maxLength={120}
-                placeholder="Document name"
-              />
-              <button
-                type="submit"
-                disabled={!hasAccessToken || !isOnline || !documentNameInput.trim() || isCreatingDocument}
-                aria-busy={isCreatingDocument}
-              >
-                {isCreatingDocument ? 'Creating document...' : 'Create'}
-              </button>
-            </div>
-          </form>
-          {activeYjsDocumentId && yjsSession ? (
-            <>
-              <label className="state-label" htmlFor="collaborative-document">
-                {yjsDocuments.find((document) => document.id === activeYjsDocumentId)?.name ??
-                  'Collaborative document'}
-              </label>
-              <textarea
-                id="collaborative-document"
-                value={yjsTextDraft}
-                onChange={(event) => yjsSession.replaceText(event.target.value)}
-                spellCheck={false}
-                rows={10}
-              />
-              {yjsPersistenceError && (
-                <p className="message message--error" role="alert">
-                  This collaborative edit is not saved locally: {yjsPersistenceError}
-                </p>
-              )}
-              <div className="editor-actions">
-                <p className="field-note" role="status">
-                  {isYjsSaving
-                    ? 'Saving locallyâ€¦'
-                    : !isOnline
-                      ? 'Offline; pending updates will sync when reconnected.'
-                      : hasAccessToken
-                        ? 'Saved on this device. Shared changes will update when you reconnect.'
-                        : 'Saved locally; sign in to synchronize.'}
-                </p>
-                <button
-                  type="button"
-                  className="button-secondary"
-                  disabled={!hasAccessToken || !isOnline || isYjsSaving}
-                  onClick={() => void yjsSession.synchronize().catch((syncError: unknown) =>
-                    setError(errorMessage(syncError)),
-                  )}
-                >
-                  Sync document
-                </button>
+
+          <div className="collaboration-layout">
+            <aside className="collaboration-sidebar" aria-label="Document navigation">
+              <div className="collaboration-sidebar-heading">
+                <h3>Documents</h3>
+                <span>{yjsDocuments.length}</span>
               </div>
-            </>
-          ) : (
-            <p className="field-note">
-              Choose a document to edit offline or synchronize with workspace members.
-            </p>
-          )}
+              {yjsDocuments.length > 0 ? (
+                <ul className="collaboration-document-list">
+                  {yjsDocuments.map((document) => (
+                    <li key={document.id}>
+                      <button
+                        type="button"
+                        className="collaboration-document-choice"
+                        aria-pressed={activeYjsDocumentId === document.id}
+                        onClick={() => selectYjsDocument(document.id)}
+                      >
+                        <span className="collaboration-document-icon" aria-hidden="true">D</span>
+                        <span className="collaboration-document-copy">
+                          <strong>{document.name}</strong>
+                          <small>Revision {document.latestSequence}</small>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="collaboration-empty-list">Your workspace has no documents yet.</p>
+              )}
+
+              <form className="collaboration-create-form" onSubmit={(event) => void createYjsDocument(event)}>
+                <label htmlFor="document-name">New document</label>
+                <input
+                  id="document-name"
+                  value={documentNameInput}
+                  onChange={(event) => setDocumentNameInput(event.target.value)}
+                  maxLength={120}
+                  placeholder="e.g. Project notes"
+                  autoComplete="off"
+                />
+                <button
+                  type="submit"
+                  disabled={!hasAccessToken || !isOnline || !documentNameInput.trim() || isCreatingDocument}
+                  aria-busy={isCreatingDocument}
+                >
+                  {isCreatingDocument ? 'Creating…' : 'Create document'}
+                </button>
+                {!hasAccessToken && <p className="field-note">Sign in to create a shared document.</p>}
+                {hasAccessToken && !isOnline && <p className="field-note">Connect to create a shared document.</p>}
+              </form>
+            </aside>
+
+            <div className="collaboration-editor-pane">
+              {activeYjsDocumentId && yjsSession ? (
+                <>
+                  <div className="collaboration-editor-heading">
+                    <div>
+                      <p className="eyebrow">DOCUMENT EDITOR</p>
+                      <h3>
+                        {yjsDocuments.find((document) => document.id === activeYjsDocumentId)?.name ??
+                          'Collaborative document'}
+                      </h3>
+                      <p className="collaboration-editor-hint">Edits are stored on this device first, then synchronized with the workspace.</p>
+                    </div>
+                    <span className={`collaboration-connection ${!isOnline ? 'is-offline' : hasAccessToken ? 'is-online' : 'is-local'}`}>
+                      <span aria-hidden="true" />
+                      {!isOnline ? 'Offline' : hasAccessToken ? 'Connected' : 'Local only'}
+                    </span>
+                  </div>
+
+                  <label className="sr-only" htmlFor="collaborative-document">Document content</label>
+                  <textarea
+                    id="collaborative-document"
+                    className="collaboration-editor"
+                    value={yjsTextDraft}
+                    onChange={(event) => yjsSession.replaceText(event.target.value)}
+                    spellCheck
+                    rows={18}
+                    placeholder="Start writing…"
+                    aria-describedby="collaboration-save-status"
+                  />
+
+                  {yjsPersistenceError && (
+                    <p className="message message--error" role="alert">
+                      This edit could not be saved on this device: {yjsPersistenceError}
+                    </p>
+                  )}
+
+                  <div className="collaboration-editor-footer">
+                    <p id="collaboration-save-status" className="field-note" role="status" aria-live="polite">
+                      {isYjsSaving
+                        ? 'Saving to this device…'
+                        : !isOnline
+                          ? 'Saved on this device. Changes are queued until you reconnect.'
+                          : hasAccessToken
+                            ? 'Saved on this device. Live updates synchronize with workspace members.'
+                            : 'Saved on this device. Sign in to share changes with workspace members.'}
+                    </p>
+                    <button
+                      type="button"
+                      className="button-secondary"
+                      disabled={!hasAccessToken || !isOnline || isYjsSaving}
+                      onClick={() => void yjsSession.synchronize().catch((syncError: unknown) =>
+                        setError(errorMessage(syncError)),
+                      )}
+                    >
+                      {isYjsSaving ? 'Saving…' : 'Sync now'}
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <div className="collaboration-first-document" role="status">
+                  <div className="collaboration-first-document-icon" aria-hidden="true">D</div>
+                  <h3>{yjsDocuments.length ? 'Select a document to begin' : 'Create your first document'}</h3>
+                  <p>
+                    {yjsDocuments.length
+                      ? 'Choose a document from the left to open its shared editor.'
+                      : 'Create a document to start writing and collaborating across devices.'}
+                  </p>
+                </div>
+              )}
+            </div>
+          </div>
         </section>
         </>
       ) : (
