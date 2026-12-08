@@ -1,0 +1,50 @@
+.workspace-export-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 16px;
+  padding: 17px;
+  border: 1px solid #dce6f7;
+  border-radius: 13px;
+  background: linear-gradient(120deg, #f5f8ff, #fff);
+}
+.workspace-export-copy { min-width: 0; }
+.workspace-export-copy .eyebrow { margin: 0 0 5px; }
+.workspace-export-copy h3 { margin: 0; color: #20375e; font-size: .98rem; }
+.workspace-export-copy p:last-child {
+  margin: 6px 0 0; color: #71819a; font-size: .78rem; line-height: 1.5;
+}
+.workspace-export-actions { display: grid; justify-items: end; gap: 9px; }
+.workspace-export-start,
+.workspace-export-download,
+.workspace-export-retry {
+  min-height: 38px; padding: 8px 13px; border: 1px solid #315bd8;
+  border-radius: 9px; background: #315bd8; color: #fff;
+  font-size: .77rem; font-weight: 750; cursor: pointer;
+}
+.workspace-export-start:disabled,
+.workspace-export-download:disabled { cursor: not-allowed; opacity: .48; }
+.workspace-export-status {
+  display: flex; align-items: center; justify-content: flex-end;
+  flex-wrap: wrap; gap: 8px; color: #526783; font-size: .76rem;
+}
+.workspace-export-indicator {
+  width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%;
+  background: #8794a8;
+}
+.workspace-export-indicator.is-pending { background: #c28a20; }
+.workspace-export-indicator.is-completed { background: #15945b; }
+.workspace-export-indicator.is-failed { background: #bd3d35; }
+.workspace-export-download { min-height: 32px; padding: 6px 10px; }
+.workspace-export-retry {
+  min-height: 32px; padding: 6px 10px; border-color: #d6deeb;
+  background: #fff; color: #405575;
+}
+.workspace-export-error { grid-column: 1 / -1; margin: 0; color: #b42318; font-size: .78rem; }
+.workspace-export-note { grid-column: 1 / -1; margin: 0; color: #8a641c; font-size: .76rem; }
+@media (max-width: 650px) {
+  .workspace-export-panel { grid-template-columns: 1fr; }
+  .workspace-export-actions { justify-items: stretch; }
+  .workspace-export-start { width: 100%; }
+  .workspace-export-status { justify-content: flex-start; }
+}

@@ -72,6 +72,25 @@ const ApiErrorEnvelopeSchema = z
   })
   .passthrough()
 
+const WorkspaceExportCreatedSchema = z.object({
+  exportId: z.string().uuid(),
+  revisionVersion: PositiveVersionSchema,
+  status: z.literal('pending'),
+}).strict()
+
+const WorkspaceExportStatusSchema = z.object({
+  exportId: z.string().uuid(),
+  status: z.enum(['pending', 'completed', 'failed']),
+  revisionVersion: PositiveVersionSchema,
+  createdAt: z.string().datetime({ offset: true }),
+  completedAt: z.string().datetime({ offset: true }).nullable(),
+  expiresAt: z.string().datetime({ offset: true }).nullable(),
+  downloadUrl: z.string().nullable(),
+  errorCode: z.string().nullable(),
+}).strict()
+
+export type WorkspaceExportStatus = z.infer<typeof WorkspaceExportStatusSchema>
+
 export interface CanonicalWorkspace {
   workspaceId: string
   version: number
@@ -152,6 +171,18 @@ export interface WorkspaceApiClient extends WorkspaceSyncApiClient {
     options?: WorkspaceRevisionPageOptions,
   ): Promise<WorkspaceRevisionPage>
   getWorkspaceRevision?(workspaceId: string, version: number): Promise<WorkspaceRevision>
+    createWorkspaceExport(
+    workspaceId: string,
+    revisionVersion: number,
+  ): Promise<{
+    exportId: string
+    revisionVersion: number
+    status: 'pending'
+  }>
+
+  getWorkspaceExport(exportId: string): Promise<WorkspaceExportStatus>
+
+  downloadWorkspaceExport(exportId: string): Promise<Blob>
   getIdentity(): Promise<{ userId: string }>
   listWorkspaces(): Promise<z.infer<typeof WorkspaceMetadataSchema>[]>
   renameWorkspace(workspaceId: string, name: string): Promise<{ id: string; name: string }>
@@ -362,6 +393,89 @@ export function createWorkspaceApiClient(
         await send(`/v1/workspaces/${encodeURIComponent(id)}/revisions/${parsedVersion}`, 'GET'),
       )
     },
+
+    async createWorkspaceExport(workspaceId, revisionVersion) {
+      const id = WorkspaceIdSchema.parse(workspaceId)
+
+      const body = {
+        revisionVersion: PositiveVersionSchema.parse(revisionVersion),
+        format: 'json' as const,
+      }
+
+      return WorkspaceExportCreatedSchema.parse(
+        await send(
+          `/v1/workspaces/${encodeURIComponent(id)}/exports`,
+          'POST',
+          body,
+        ),
+      )
+    },
+
+    async getWorkspaceExport(exportId) {
+      const id = z.string().uuid().parse(exportId)
+
+      return WorkspaceExportStatusSchema.parse(
+        await send(`/v1/exports/${encodeURIComponent(id)}`, 'GET'),
+      )
+    },
+
+    async downloadWorkspaceExport(exportId) {
+      const id = z.string().uuid().parse(exportId)
+      const token = await options.getAccessToken()
+
+      if (!token) {
+        throw new WorkspaceApiError(
+          401,
+          'UNAUTHENTICATED',
+          'Authentication is required.',
+          false,
+        )
+      }
+
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), timeoutMs)
+
+      let response: Response
+
+      try {
+        response = await fetchImplementation(
+          `${baseUrl}/v1/exports/${encodeURIComponent(id)}/download`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${token}`,
+            },
+            signal: controller.signal,
+          },
+        )
+      } catch (error) {
+        throw new WorkspaceApiTransportError(
+          'Workspace export download failed before a complete response.',
+          { cause: error },
+        )
+      } finally {
+        clearTimeout(timeout)
+      }
+
+      if (!response.ok) {
+        const data = await response.json().catch(() => undefined)
+        const envelope = ApiErrorEnvelopeSchema.safeParse(data)
+
+        throw new WorkspaceApiError(
+          response.status,
+          envelope.success ? envelope.data.code : 'INVALID_API_RESPONSE',
+          envelope.success
+            ? envelope.data.message
+            : 'Workspace API returned an invalid error.',
+          response.status === 408 ||
+            response.status === 429 ||
+            response.status >= 500,
+        )
+      }
+
+      return response.blob()
+    },
+
     async listYjsDocuments(workspaceId) {
       const id = WorkspaceIdSchema.parse(workspaceId)
       const response = z.object({
